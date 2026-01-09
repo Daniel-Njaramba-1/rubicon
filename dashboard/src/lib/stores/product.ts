@@ -101,6 +101,7 @@ export interface SERPResult {
     link?: string | null;
     source?: string | null;
     extracted_price?: number | null;
+    price_confidence?: number | null;
     search_query?: string | null;
     scraped_at: string;
 }
@@ -111,6 +112,11 @@ export interface PriceRecommendation {
     median_price?: number | null;
     min_price?: number | null;
     max_price?: number | null;
+    weighted_average?: number | null;
+    price_count?: number | null;
+    average_confidence?: number | null;
+    high_confidence_count?: number | null;
+    calculation_method?: string | null;
     created_at: string;
     serp_results?: SERPResult[];
 }
@@ -533,10 +539,489 @@ export const productHelpers = {
         return { success: false, error: "Not implemented yet" };
     },
 
-    updateProductMetrics: async (productId: number): Promise<{ success: boolean; error?: string }> => {
-        // TODO: Implement product metrics update functionality
-        return { success: false, error: "Not implemented yet" };
+    analyseARIMA: async (forecastDays: number = 30, minDataPoints: number = 10): Promise<{ success: boolean; error?: string }> => {
+        isLoading.set(true);
+        error.set(null);
+
+        try {
+            const response = await fetch(`${CRAWL_API}/analytics/arima`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                    forecast_days: forecastDays,
+                    min_data_points: minDataPoints
+                })
+            });
+
+            if (!response.ok) {
+                const errorData = await response.json();
+                const errorMessage = errorData.error || "Failed to perform ARIMA analysis";
+                error.set(errorMessage);
+                return { success: false, error: errorMessage };
+            }
+
+            const data = await response.json();
+            
+            if (!data.success) {
+                const errorMessage = data.error || "ARIMA analysis failed";
+                error.set(errorMessage);
+                return { success: false, error: errorMessage };
+            }
+
+            console.log('ARIMA analysis completed:', {
+                products_analyzed: data.products_analyzed,
+                products_skipped: data.products_skipped
+            });
+
+            return { success: true };
+
+        } catch (err) {
+            const errorMessage = err instanceof Error ? err.message : "Network error occurred";
+            error.set(errorMessage);
+            return { success: false, error: errorMessage };
+        } finally {
+            isLoading.set(false);
+        }
     },
+
+    analyseBasketAffinity: async (minSupport: number = 0.01, minConfidence: number = 0.5, minLift: number = 1.0): Promise<{ success: boolean; error?: string }> => {
+        isLoading.set(true);
+        error.set(null);
+
+        try {
+            const response = await fetch(`${CRAWL_API}/analytics/basket-affinity`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                    min_support: minSupport,
+                    min_confidence: minConfidence,
+                    min_lift: minLift
+                })
+            });
+
+            if (!response.ok) {
+                const errorData = await response.json();
+                const errorMessage = errorData.error || "Failed to perform basket affinity analysis";
+                error.set(errorMessage);
+                return { success: false, error: errorMessage };
+            }
+
+            const data = await response.json();
+            
+            if (!data.success) {
+                const errorMessage = data.error || "Basket affinity analysis failed";
+                error.set(errorMessage);
+                return { success: false, error: errorMessage };
+            }
+
+            console.log('Basket affinity analysis completed:', {
+                transactions_processed: data.transactions_processed,
+                frequent_itemsets_found: data.frequent_itemsets_found,
+                association_rules_found: data.association_rules_found,
+                rules_saved: data.rules_saved
+            });
+
+            return { success: true };
+
+        } catch (err) {
+            const errorMessage = err instanceof Error ? err.message : "Network error occurred";
+            error.set(errorMessage);
+            return { success: false, error: errorMessage };
+        } finally {
+            isLoading.set(false);
+        }
+    },
+
+    /**
+     * Re-calculates and persists all dynamic product metrics
+     * (average_rating, sales_velocity_30d, category_rank, etc.)
+     */
+    updateAllProductMetrics: async (): Promise<{ success: boolean; error?: string }> => {
+        isLoading.set(true);
+        error.set(null);
+
+        try {
+            const resp = await fetch(`${API_BASE_URL}/products/metrics`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...authHelpers.getAuthHeader(),
+                },
+            });
+
+            if (!resp.ok) {
+                const msg = await resp.text();
+                error.set(msg);
+                return { success: false, error: msg };
+            }
+
+            // Optionally refresh the current product list
+            await productHelpers.fetchProductCards();
+            return { success: true };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Network error';
+            error.set(msg);
+            return { success: false, error: msg };
+        } finally {
+            isLoading.set(false);
+        }
+    },
+
+    /**
+     * Generates bundle-based discounts across the catalogue
+     */
+    generateBundleDiscounts: async (): Promise<{ success: boolean; error?: string }> => {
+        isLoading.set(true);
+        error.set(null);
+
+        try {
+            const resp = await fetch(
+                `${API_BASE_URL}/products/discounts/generate/bundles`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...authHelpers.getAuthHeader(),
+                    },
+                }
+            );
+
+            if (!resp.ok) {
+                const msg = await resp.text();
+                error.set(msg);
+                return { success: false, error: msg };
+            }
+
+            return { success: true };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Network error';
+            error.set(msg);
+            return { success: false, error: msg };
+        } finally {
+            isLoading.set(false);
+        }
+    },
+
+    /**
+     * Generates discounts based on customer-interest analytics
+     */
+    generateCustomerInterestDiscounts: async (): Promise<{ success: boolean; error?: string }> => {
+        isLoading.set(true);
+        error.set(null);
+
+        try {
+            const resp = await fetch(
+                `${API_BASE_URL}/products/discounts/generate/customer-interest`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...authHelpers.getAuthHeader(),
+                    },
+                }
+            );
+
+            if (!resp.ok) {
+                const msg = await resp.text();
+                error.set(msg);
+                return { success: false, error: msg };
+            }
+
+            return { success: true };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Network error';
+            error.set(msg);
+            return { success: false, error: msg };
+        } finally {
+            isLoading.set(false);
+        }
+    },
+
+    /**
+     * Generates discounts tied to purchase-frequency clusters
+     */
+    generatePurchaseFrequencyDiscounts: async (): Promise<{ success: boolean; error?: string }> => {
+        isLoading.set(true);
+        error.set(null);
+
+        try {
+            const resp = await fetch(
+                `${API_BASE_URL}/products/discounts/generate/purchase-frequency`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...authHelpers.getAuthHeader(),
+                    },
+                }
+            );
+
+            if (!resp.ok) {
+                const msg = await resp.text();
+                error.set(msg);
+                return { success: false, error: msg };
+            }
+
+            return { success: true };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Network error';
+            error.set(msg);
+            return { success: false, error: msg };
+        } finally {
+            isLoading.set(false);
+        }
+    },
+
+    /**
+     * Generates discounts for high-velocity SKUs
+     */
+    generateFastVelocityDiscounts: async (): Promise<{ success: boolean; error?: string }> => {
+        isLoading.set(true);
+        error.set(null);
+
+        try {
+            const resp = await fetch(
+                `${API_BASE_URL}/products/discounts/generate/fast-velocity`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...authHelpers.getAuthHeader(),
+                    },
+                }
+            );
+
+            if (!resp.ok) {
+                const msg = await resp.text();
+                error.set(msg);
+                return { success: false, error: msg };
+            }
+
+            return { success: true };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Network error';
+            error.set(msg);
+            return { success: false, error: msg };
+        } finally {
+            isLoading.set(false);
+        }
+    },
+
+    /**
+     * Generates clearance discounts for stagnant inventory
+     */
+    generateClearanceDiscounts: async (): Promise<{ success: boolean; error?: string }> => {
+        isLoading.set(true);
+        error.set(null);
+
+        try {
+            const resp = await fetch(
+                `${API_BASE_URL}/products/discounts/generate/clearance`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...authHelpers.getAuthHeader(),
+                    },
+                }
+            );
+
+            if (!resp.ok) {
+                const msg = await resp.text();
+                error.set(msg);
+                return { success: false, error: msg };
+            }
+
+            return { success: true };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Network error';
+            error.set(msg);
+            return { success: false, error: msg };
+        } finally {
+            isLoading.set(false);
+        }
+    },
+
+    /**
+     * Generates bundle-based discounts across the catalogue
+     */
+    mockGenerateBundleDiscounts: async (): Promise<{ success: boolean; error?: string }> => {
+        isLoading.set(true);
+        error.set(null);
+
+        try {
+            const resp = await fetch(
+                `${API_BASE_URL}/products/discounts/mock/generate/bundles`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...authHelpers.getAuthHeader(),
+                    },
+                }
+            );
+
+            if (!resp.ok) {
+                const msg = await resp.text();
+                error.set(msg);
+                return { success: false, error: msg };
+            }
+
+            return { success: true };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Network error';
+            error.set(msg);
+            return { success: false, error: msg };
+        } finally {
+            isLoading.set(false);
+        }
+    },
+
+    /**
+     * Generates discounts based on customer-interest analytics
+     */
+    mockGenerateCustomerInterestDiscounts: async (): Promise<{ success: boolean; error?: string }> => {
+        isLoading.set(true);
+        error.set(null);
+
+        try {
+            const resp = await fetch(
+                `${API_BASE_URL}/products/discounts/mock/generate/customer-interest`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...authHelpers.getAuthHeader(),
+                    },
+                }
+            );
+
+            if (!resp.ok) {
+                const msg = await resp.text();
+                error.set(msg);
+                return { success: false, error: msg };
+            }
+
+            return { success: true };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Network error';
+            error.set(msg);
+            return { success: false, error: msg };
+        } finally {
+            isLoading.set(false);
+        }
+    },
+
+    /**
+     * Generates discounts tied to purchase-frequency clusters
+     */
+    mockGeneratePurchaseFrequencyDiscounts: async (): Promise<{ success: boolean; error?: string }> => {
+        isLoading.set(true);
+        error.set(null);
+
+        try {
+            const resp = await fetch(
+                `${API_BASE_URL}/products/discounts/mock/generate/purchase-frequency`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...authHelpers.getAuthHeader(),
+                    },
+                }
+            );
+
+            if (!resp.ok) {
+                const msg = await resp.text();
+                error.set(msg);
+                return { success: false, error: msg };
+            }
+
+            return { success: true };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Network error';
+            error.set(msg);
+            return { success: false, error: msg };
+        } finally {
+            isLoading.set(false);
+        }
+    },
+
+    /**
+     * Generates discounts for high-velocity SKUs
+     */
+    mockGenerateFastVelocityDiscounts: async (): Promise<{ success: boolean; error?: string }> => {
+        isLoading.set(true);
+        error.set(null);
+
+        try {
+            const resp = await fetch(
+                `${API_BASE_URL}/products/discounts/mock/generate/fast-velocity`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...authHelpers.getAuthHeader(),
+                    },
+                }
+            );
+
+            if (!resp.ok) {
+                const msg = await resp.text();
+                error.set(msg);
+                return { success: false, error: msg };
+            }
+
+            return { success: true };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Network error';
+            error.set(msg);
+            return { success: false, error: msg };
+        } finally {
+            isLoading.set(false);
+        }
+    },
+
+    /**
+     * Generates clearance discounts for stagnant inventory
+     */
+    mockGenerateClearanceDiscounts: async (): Promise<{ success: boolean; error?: string }> => {
+        isLoading.set(true);
+        error.set(null);
+
+        try {
+            const resp = await fetch(
+                `${API_BASE_URL}/products/discounts/mock/generate/clearance`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...authHelpers.getAuthHeader(),
+                    },
+                }
+            );
+
+            if (!resp.ok) {
+                const msg = await resp.text();
+                error.set(msg);
+                return { success: false, error: msg };
+            }
+
+            return { success: true };
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Network error';
+            error.set(msg);
+            return { success: false, error: msg };
+        } finally {
+            isLoading.set(false);
+        }
+    },
+
+
 
     // Helper function to clear stores
     clearError: () => {

@@ -3,6 +3,7 @@ package customerhdl
 import (
 	"net/http"
 	"rubicon/services/customersvc"
+	"rubicon/util/logging"
 	"strconv"
 
 	"github.com/labstack/echo/v4"
@@ -50,15 +51,19 @@ func (h *OrderHandler) AddItemToCart(c echo.Context) error {
 }
 
 func (h *OrderHandler) AddBundleToCart(c echo.Context) error {
+	logging.Log.Channel("customer").Info("adding bundle to cart")
 	userID, ok := c.Get("userID").(int)
 	if !ok {
+		logging.Log.Channel("customer").Error("unauthorized")
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 	}
 	bundleID, err := strconv.Atoi(c.Param("bundle_id"))
 	if err != nil || bundleID <= 0 {
+		logging.Log.Channel("customer").Error("invalid bundle id")
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid bundle id"})
 	}
 	if err := h.orderService.AddBundleToCart(userID, bundleID); err != nil {
+		logging.Log.Channel("customer").Error("failed to add bundle")
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 	}
 	return c.JSON(http.StatusOK, map[string]string{"message": "bundle added"})
@@ -121,10 +126,6 @@ func (h *OrderHandler) GetOrder(c echo.Context) error {
 	if !ok {
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 	}
-	orderID, err := strconv.Atoi(c.Param("order_id"))
-	if err != nil || orderID <= 0 {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid order id"})
-	}
 	order, err := h.orderService.GetOrder(userID)
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -137,21 +138,19 @@ func (h *OrderHandler) Pay(c echo.Context) error {
 	if !ok {
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 	}
-	orderID, err := strconv.Atoi(c.Param("order_id"))
-	if err != nil || orderID <= 0 {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid order id"})
-	}
+
 	var req struct {
-		PaymentMethod string `json:"payment_method"`
-		TransactionID string `json:"transaction_id"`
+		PaymentMethod  string `json:"payment_method"`
+		TransactionID  string `json:"transaction_id"`
 	}
 	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid input"})
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 	}
 	if req.PaymentMethod == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "payment_method required"})
 	}
-	if err := h.orderService.Pay(userID, orderID, req.PaymentMethod, req.TransactionID); err != nil {
+
+	if err := h.orderService.Pay(userID, req.PaymentMethod, req.TransactionID); err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 	}
 	return c.JSON(http.StatusOK, map[string]string{"message": "payment completed"})

@@ -2,8 +2,10 @@ package customersvc
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"rubicon/models"
+	"rubicon/util/logging"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -257,17 +259,20 @@ func (s *OrderService) AddItemToCart(userID int, productID int, quantity int) er
 	var isAvailable bool
 	err := s.db.QueryRow(`
 		SELECT EXISTS(SELECT 1 FROM products WHERE id = $1), 
-		       COALESCE((SELECT is_available FROM products WHERE id = $1), false)
+			   COALESCE((SELECT is_available FROM products WHERE id = $1), false)
 	`, productID).Scan(&exists, &isAvailable)
 	if err != nil {
+		logging.Log.Channel("customer").Error("Failed to check product: %v", err)
 		return fmt.Errorf("failed to check product: %w", err)
 	}
 
 	if !exists {
+		logging.Log.Channel("customer").Error("Product with ID %d does not exist", productID)
 		return fmt.Errorf("product with ID %d does not exist", productID)
 	}
 
 	if !isAvailable {
+		logging.Log.Channel("customer").Error("Product with ID %d is not available", productID)
 		return fmt.Errorf("product with ID %d is not available", productID)
 	}
 
@@ -275,6 +280,7 @@ func (s *OrderService) AddItemToCart(userID int, productID int, quantity int) er
 	var stockQuantity int
 	err = s.db.QueryRow(`SELECT quantity FROM stocks WHERE product_id = $1`, productID).Scan(&stockQuantity)
 	if err != nil {
+		logging.Log.Channel("customer").Error("Failed to check stock: %v", err)
 		return fmt.Errorf("failed to check stock: %w", err)
 	}
 
@@ -287,6 +293,7 @@ func (s *OrderService) AddItemToCart(userID int, productID int, quantity int) er
 	`, userID, productID).Scan(&existingID, &existingQuantity)
 
 	if err != nil && err != sql.ErrNoRows {
+		logging.Log.Channel("customer").Error("Failed to check existing cart item: %v", err)
 		return fmt.Errorf("failed to check existing cart item: %w", err)
 	}
 
@@ -294,6 +301,7 @@ func (s *OrderService) AddItemToCart(userID int, productID int, quantity int) er
 		// Update existing item
 		newQuantity := existingQuantity + quantity
 		if newQuantity > stockQuantity {
+			logging.Log.Channel("customer").Error("Insufficient stock: requested %d, available %d", newQuantity, stockQuantity)
 			return fmt.Errorf("insufficient stock: requested %d, available %d", newQuantity, stockQuantity)
 		}
 
@@ -303,11 +311,14 @@ func (s *OrderService) AddItemToCart(userID int, productID int, quantity int) er
 			WHERE id = $2
 		`, newQuantity, existingID.Int64)
 		if err != nil {
+			logging.Log.Channel("customer").Error("Failed to update cart item: %v", err)
 			return fmt.Errorf("failed to update cart item: %w", err)
 		}
+		logging.Log.Channel("customer").Info("Updated cart item: userID=%d, productID=%d, newQuantity=%d", userID, productID, newQuantity)
 	} else {
 		// Insert new item
 		if quantity > stockQuantity {
+			logging.Log.Channel("customer").Error("Insufficient stock: requested %d, available %d", quantity, stockQuantity)
 			return fmt.Errorf("insufficient stock: requested %d, available %d", quantity, stockQuantity)
 		}
 
@@ -316,8 +327,10 @@ func (s *OrderService) AddItemToCart(userID int, productID int, quantity int) er
 			VALUES ($1, $2, $3)
 		`, userID, productID, quantity)
 		if err != nil {
+			logging.Log.Channel("customer").Error("Failed to add item to cart: %v", err)
 			return fmt.Errorf("failed to add item to cart: %w", err)
 		}
+		logging.Log.Channel("customer").Info("Added new cart item: userID=%d, productID=%d, quantity=%d", userID, productID, quantity)
 	}
 
 	return nil
@@ -326,7 +339,7 @@ func (s *OrderService) AddItemToCart(userID int, productID int, quantity int) er
 
 func (s *OrderService) AddBundleToCart(userID int, bundleID int) error {
 	// Get bundle details
-	var productIDs pq.Int64Array
+	var productIDsJSON []byte
 	var isActive bool
 	var expiresAt sql.NullTime
 
@@ -334,23 +347,39 @@ func (s *OrderService) AddBundleToCart(userID int, bundleID int) error {
 		SELECT product_ids, is_active, expires_at 
 		FROM product_bundles 
 		WHERE id = $1
-	`, bundleID).Scan(&productIDs, &isActive, &expiresAt)
+	`, bundleID).Scan(&productIDsJSON, &isActive, &expiresAt)
 	if err != nil {
+		if err == sql.ErrNoRows {
+			logging.Log.Channel("customer").Error("bundle not found: %d", bundleID)
+			return fmt.Errorf("bundle %d not found", bundleID)
+		}
+		logging.Log.Channel("customer").Error("failed to get bundle from query: %v", err)
 		return fmt.Errorf("failed to get bundle: %w", err)
 	}
 
+	// Parse JSONB array
+	var productIDs []int
+	err = json.Unmarshal(productIDsJSON, &productIDs)
+	if err != nil {
+		logging.Log.Channel("customer").Error("failed to parse product_ids JSONB: %v", err)
+		return fmt.Errorf("failed to parse bundle products: %w", err)
+	}
+
 	if !isActive {
+		logging.Log.Channel("customer").Error("bundle not active: %d", bundleID)
 		return fmt.Errorf("bundle %d is not active", bundleID)
 	}
 
 	if expiresAt.Valid && expiresAt.Time.Before(time.Now()) {
+		logging.Log.Channel("customer").Error("bundle expired: %d", bundleID)
 		return fmt.Errorf("bundle %d has expired", bundleID)
 	}
 
 	// Add each product in the bundle to cart
 	for _, productID := range productIDs {
-		err = s.AddItemToCart(userID, int(productID), 1)
+		err = s.AddItemToCart(userID, productID, 1)
 		if err != nil {
+			logging.Log.Channel("customer").Error("failed to add product %d from bundle: %v", productID, err)
 			return fmt.Errorf("failed to add product %d from bundle: %w", productID, err)
 		}
 	}
@@ -414,6 +443,7 @@ func (s *OrderService) ClearCart(userID int) error {
 
 	return nil
 }
+
 func (s *OrderService) GenerateOrder(userID int) error {
 	tx, err := s.db.Beginx()
 	if err != nil {
@@ -467,6 +497,7 @@ func (s *OrderService) GenerateOrder(userID int) error {
 			AND d.is_active = true 
 			AND (d.expires_at IS NULL OR d.expires_at > CURRENT_TIMESTAMP)
 		WHERE ci.customer_id = $1 AND ci.is_processed = false
+		ORDER BY ci.product_id
 	`, userID)
 	if err != nil {
 		return fmt.Errorf("failed to get cart items: %w", err)
@@ -484,15 +515,204 @@ func (s *OrderService) GenerateOrder(userID int) error {
 		}
 	}
 
+	// Get available bundles that match cart items
+	type BundleMatch struct {
+		BundleID           int     `db:"bundle_id"`
+		ProductIDs         []byte  `db:"product_ids"`
+		DiscountPercentage float64 `db:"discount_percentage"`
+		DiscountID         sql.NullInt64 `db:"discount_id"`
+		ExpiresAt          sql.NullTime `db:"expires_at"`
+	}
+
+	var availableBundles []BundleMatch
+	cartProductIDs := make([]int, len(cartItems))
+	for i, item := range cartItems {
+		cartProductIDs[i] = item.ProductID
+	}
+
+	// Convert cart product IDs to JSONB format for comparison
+	cartProductIDsJSON, _ := json.Marshal(cartProductIDs)
+
+	err = tx.Select(&availableBundles, `
+		SELECT 
+			pb.id as bundle_id,
+			pb.product_ids,
+			pb.discount_percentage,
+			d.id as discount_id,
+			pb.expires_at
+		FROM product_bundles pb
+		LEFT JOIN discounts d ON pb.id = d.bundle_id 
+			AND d.is_active = true 
+			AND d.discount_type = 'BASKET_AFFINITY'
+			AND (d.expires_at IS NULL OR d.expires_at > CURRENT_TIMESTAMP)
+		WHERE pb.is_active = true 
+			AND (pb.expires_at IS NULL OR pb.expires_at > CURRENT_TIMESTAMP)
+			AND pb.product_ids <@ $1::jsonb  -- All bundle products are in cart
+		ORDER BY pb.discount_percentage DESC
+	`, string(cartProductIDsJSON))
+	if err != nil {
+		return fmt.Errorf("failed to get available bundles: %w", err)
+	}
+
+	// Process bundles and determine which products to include in bundles vs individual items
+	bundlesToProcess := []struct {
+		Bundle     BundleMatch
+		ProductIDs []int
+		Items      []struct {
+			ID                 int
+			ProductID          int
+			Quantity           int
+			BasePrice          float64
+			StockQuantity      int
+		}
+		OriginalTotal float64
+		DiscountAmount float64
+		FinalTotal     float64
+	}{}
+
+	usedProductIDs := make(map[int]bool)
+
+	// Process each available bundle
+	for _, bundle := range availableBundles {
+		var bundleProductIDs []int
+		if err := json.Unmarshal(bundle.ProductIDs, &bundleProductIDs); err != nil {
+			continue // Skip invalid bundle
+		}
+
+		// Check if all bundle products are available and not already used
+		canUseBundle := true
+		var bundleItems []struct {
+			ID                 int
+			ProductID          int
+			Quantity           int
+			BasePrice          float64
+			StockQuantity      int
+		}
+
+		for _, productID := range bundleProductIDs {
+			if usedProductIDs[productID] {
+				canUseBundle = false
+				break
+			}
+
+			// Find the cart item for this product
+			found := false
+			for _, cartItem := range cartItems {
+				if cartItem.ProductID == productID {
+					bundleItems = append(bundleItems, struct {
+						ID                 int
+						ProductID          int
+						Quantity           int
+						BasePrice          float64
+						StockQuantity      int
+					}{
+						ID:            cartItem.ID,
+						ProductID:     cartItem.ProductID,
+						Quantity:      cartItem.Quantity,
+						BasePrice:     cartItem.BasePrice,
+						StockQuantity: cartItem.StockQuantity,
+					})
+					found = true
+					break
+				}
+			}
+
+			if !found {
+				canUseBundle = false
+				break
+			}
+		}
+
+		if canUseBundle && len(bundleItems) > 0 {
+			// Calculate bundle totals
+			var originalTotal float64
+			for _, item := range bundleItems {
+				originalTotal += item.BasePrice * float64(item.Quantity)
+			}
+
+			discountAmount := originalTotal * bundle.DiscountPercentage / 100
+			finalTotal := originalTotal - discountAmount
+
+			bundlesToProcess = append(bundlesToProcess, struct {
+				Bundle     BundleMatch
+				ProductIDs []int
+				Items      []struct {
+					ID                 int
+					ProductID          int
+					Quantity           int
+					BasePrice          float64
+					StockQuantity      int
+				}
+				OriginalTotal  float64
+				DiscountAmount float64
+				FinalTotal     float64
+			}{
+				Bundle:         bundle,
+				ProductIDs:     bundleProductIDs,
+				Items:          bundleItems,
+				OriginalTotal:  originalTotal,
+				DiscountAmount: discountAmount,
+				FinalTotal:     finalTotal,
+			})
+
+			// Mark these products as used
+			for _, productID := range bundleProductIDs {
+				usedProductIDs[productID] = true
+			}
+		}
+	}
+
 	// Calculate order totals
 	var subtotalBeforeDiscount, totalDiscountAmount float64
-	for _, item := range cartItems {
-		originalTotal := item.BasePrice * float64(item.Quantity)
-		finalTotal := item.FinalPrice * float64(item.Quantity)
-		
-		subtotalBeforeDiscount += originalTotal
-		totalDiscountAmount += originalTotal - finalTotal
+
+	// Add bundle totals
+	for _, bundle := range bundlesToProcess {
+		subtotalBeforeDiscount += bundle.OriginalTotal
+		totalDiscountAmount += bundle.DiscountAmount
 	}
+
+	// Add individual item totals (not in bundles)
+	var individualItems []struct {
+		ID                 int
+		ProductID          int
+		Quantity           int
+		BasePrice          float64
+		DiscountID         sql.NullInt64
+		DiscountAmount     float64
+		FinalPrice         float64
+		StockQuantity      int
+	}
+
+	for _, item := range cartItems {
+		if !usedProductIDs[item.ProductID] {
+			originalTotal := item.BasePrice * float64(item.Quantity)
+			finalTotal := item.FinalPrice * float64(item.Quantity)
+			
+			subtotalBeforeDiscount += originalTotal
+			totalDiscountAmount += originalTotal - finalTotal
+
+			individualItems = append(individualItems, struct {
+				ID                 int
+				ProductID          int
+				Quantity           int
+				BasePrice          float64
+				DiscountID         sql.NullInt64
+				DiscountAmount     float64
+				FinalPrice         float64
+				StockQuantity      int
+			}{
+				ID:             item.ID,
+				ProductID:      item.ProductID,
+				Quantity:       item.Quantity,
+				BasePrice:      item.BasePrice,
+				DiscountID:     item.DiscountID,
+				DiscountAmount: item.DiscountAmount,
+				FinalPrice:     item.FinalPrice,
+				StockQuantity:  item.StockQuantity,
+			})
+		}
+	}
+
 	totalAmount := subtotalBeforeDiscount - totalDiscountAmount
 
 	// Create order
@@ -505,8 +725,8 @@ func (s *OrderService) GenerateOrder(userID int) error {
 		return fmt.Errorf("failed to create order: %w", err)
 	}
 
-	// Create order items and update stock
-	for _, item := range cartItems {
+	// Create individual order items
+	for _, item := range individualItems {
 		unitPrice := item.FinalPrice
 		lineTotal := unitPrice * float64(item.Quantity)
 		
@@ -538,6 +758,55 @@ func (s *OrderService) GenerateOrder(userID int) error {
 		`, item.ProductID, item.Quantity)
 		if err != nil {
 			return fmt.Errorf("failed to log stock change: %w", err)
+		}
+	}
+
+	// Create bundle orders
+	for _, bundle := range bundlesToProcess {
+		// Create order bundle
+		var orderBundleID int
+		err = tx.QueryRow(`
+			INSERT INTO order_bundles (
+				order_id, bundle_id, discount_id, bundle_original_total,
+				bundle_discount_amount, bundle_final_total
+			) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id
+		`, orderID, bundle.Bundle.BundleID, bundle.Bundle.DiscountID,
+		   bundle.OriginalTotal, bundle.DiscountAmount, bundle.FinalTotal).Scan(&orderBundleID)
+		if err != nil {
+			return fmt.Errorf("failed to create order bundle: %w", err)
+		}
+
+		// Create order bundle products
+		for _, item := range bundle.Items {
+			lineTotal := item.BasePrice * float64(item.Quantity)
+			
+			_, err = tx.Exec(`
+				INSERT INTO order_bundle_products (
+					order_bundle_id, product_id, quantity, unit_price, line_total
+				) VALUES ($1, $2, $3, $4, $5)
+			`, orderBundleID, item.ProductID, item.Quantity, item.BasePrice, lineTotal)
+			if err != nil {
+				return fmt.Errorf("failed to create order bundle product: %w", err)
+			}
+
+			// Update stock
+			_, err = tx.Exec(`
+				UPDATE stocks 
+				SET quantity = quantity - $1, updated_at = CURRENT_TIMESTAMP 
+				WHERE product_id = $2
+			`, item.Quantity, item.ProductID)
+			if err != nil {
+				return fmt.Errorf("failed to update stock: %w", err)
+			}
+
+			// Log stock change
+			_, err = tx.Exec(`
+				INSERT INTO stock_changes (product_id, action, quantity_change, quantity_after)
+				VALUES ($1, 'decrement', $2, (SELECT quantity FROM stocks WHERE product_id = $1))
+			`, item.ProductID, item.Quantity)
+			if err != nil {
+				return fmt.Errorf("failed to log stock change: %w", err)
+			}
 		}
 	}
 
@@ -648,32 +917,50 @@ func (s *OrderService) GetOrder(userID int) (*models.Order, error) {
 	return &order, nil
 }
 
-func (s *OrderService) Pay(userID int, orderID int, paymentMethod string, transactionID string) error {
+func (s *OrderService) Pay(userID int, paymentMethod string, transactionID string) error {
 	tx, err := s.db.Beginx()
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer tx.Rollback()
 
-	// Verify order belongs to user and is pending
-	var customerID int
-	var status string
-	var totalAmount float64
-	err = tx.QueryRow(`
-		SELECT customer_id, status, total_amount 
-		FROM orders 
-		WHERE id = $1
-	`, orderID).Scan(&customerID, &status, &totalAmount)
+	// Get the latest incomplete (pending) order for the user
+	var order struct {
+		ID         int     `db:"id"`
+		CustomerID int     `db:"customer_id"`
+		Status     string  `db:"status"`
+		TotalAmount float64 `db:"total_amount"`
+	}
+	err = tx.Get(&order, `
+		SELECT 
+			o.id, o.customer_id, o.status, o.total_amount
+		FROM orders o
+		WHERE o.status = 'pending' AND o.customer_id = $1
+		ORDER BY o.created_at DESC
+		LIMIT 1
+	`, userID)
 	if err != nil {
-		return fmt.Errorf("failed to get order: %w", err)
+		return fmt.Errorf("failed to get latest incomplete order: %w", err)
 	}
 
-	if customerID != userID {
+	if order.CustomerID != userID {
 		return fmt.Errorf("order does not belong to user")
 	}
 
-	if status != "pending" {
-		return fmt.Errorf("order is not pending: current status is %s", status)
+	if order.Status != "pending" {
+		return fmt.Errorf("order is not pending: current status is %s", order.Status)
+	}
+
+	// Validate payment method against allowed values
+	allowedMethods := map[string]bool{
+		"credit_card":   true,
+		"paypal":        true,
+		"bank_transfer": true,
+		"cash":          true,
+		"mobile_money":  true, 
+	}
+	if !allowedMethods[paymentMethod] {
+		return fmt.Errorf("invalid payment method: %s", paymentMethod)
 	}
 
 	// Create payment record
@@ -681,7 +968,7 @@ func (s *OrderService) Pay(userID int, orderID int, paymentMethod string, transa
 	err = tx.QueryRow(`
 		INSERT INTO payments (order_id, payment_method, amount, status, transaction_id)
 		VALUES ($1, $2, $3, 'completed', $4) RETURNING id
-	`, orderID, paymentMethod, totalAmount, sql.NullString{String: transactionID, Valid: transactionID != ""}).Scan(&paymentID)
+	`, order.ID, paymentMethod, order.TotalAmount, sql.NullString{String: transactionID, Valid: transactionID != ""}).Scan(&paymentID)
 	if err != nil {
 		return fmt.Errorf("failed to create payment: %w", err)
 	}
@@ -691,60 +978,177 @@ func (s *OrderService) Pay(userID int, orderID int, paymentMethod string, transa
 		UPDATE orders 
 		SET status = 'completed', updated_at = CURRENT_TIMESTAMP 
 		WHERE id = $1
-	`, orderID)
+	`, order.ID)
 	if err != nil {
 		return fmt.Errorf("failed to update order status: %w", err)
 	}
 
-	// Create sales records from order items
+	// Create sales records from BUNDLE items first (higher priority discounts)
 	_, err = tx.Exec(`
 		INSERT INTO sales (
-			order_id, product_id, sale_type, quantity, unit_price, 
-			discount_applied, discount_amount, final_unit_price, line_total
+			order_id, product_id, sale_type, quantity, unit_price,
+			discount_applied, discount_amount, final_unit_price, line_total,
+			bundle_id, bundle_discount_percentage
 		)
 		SELECT 
-			oi.order_id, oi.product_id, 'single', oi.quantity, oi.original_unit_price,
-			(oi.discount_id IS NOT NULL), oi.discount_amount, oi.unit_price, oi.line_total
-		FROM order_items oi
-		WHERE oi.order_id = $1
-	`, orderID)
+			ob.order_id, 
+			obp.product_id, 
+			'bundle', 
+			obp.quantity, 
+			obp.unit_price,
+			true, 
+			-- Calculate proportional discount for each product in the bundle
+			ROUND((obp.line_total * ob.bundle_discount_amount / ob.bundle_original_total), 2) as discount_amount,
+			ROUND((obp.line_total * (1 - ob.bundle_discount_amount / ob.bundle_original_total)), 2) as final_unit_price,
+			ROUND((obp.line_total * (1 - ob.bundle_discount_amount / ob.bundle_original_total)), 2) as line_total_after_discount,
+			ob.bundle_id,
+			ROUND((ob.bundle_discount_amount / ob.bundle_original_total * 100), 2) as bundle_discount_percentage
+		FROM order_bundles ob
+		JOIN order_bundle_products obp ON ob.id = obp.order_bundle_id
+		JOIN product_bundles pb ON ob.bundle_id = pb.id
+		WHERE ob.order_id = $1
+		ORDER BY ob.bundle_discount_amount DESC -- Prioritize higher discount bundles
+	`, order.ID)
 	if err != nil {
-		return fmt.Errorf("failed to create sales records: %w", err)
+		return fmt.Errorf("failed to create bundle sales records: %w", err)
 	}
 
-	// Create sales records from bundle items
+	// Create sales records from INDIVIDUAL items (lower priority discounts)
 	_, err = tx.Exec(`
 		INSERT INTO sales (
 			order_id, product_id, sale_type, quantity, unit_price,
 			discount_applied, discount_amount, final_unit_price, line_total
 		)
 		SELECT 
-			ob.order_id, obp.product_id, 'bundle', obp.quantity, obp.unit_price,
-			true, (obp.unit_price * ob.bundle_discount_amount / ob.bundle_original_total), 
-			obp.unit_price, obp.line_total
-		FROM order_bundles ob
-		JOIN order_bundle_products obp ON ob.id = obp.order_bundle_id
-		WHERE ob.order_id = $1
-	`, orderID)
+			oi.order_id, 
+			oi.product_id, 
+			'single', 
+			oi.quantity, 
+			oi.original_unit_price,
+			(oi.discount_id IS NOT NULL AND oi.discount_amount > 0), 
+			COALESCE(oi.discount_amount, 0), 
+			oi.unit_price, 
+			oi.line_total
+		FROM order_items oi
+		WHERE oi.order_id = $1
+		ORDER BY oi.discount_amount DESC -- Prioritize higher individual discounts
+	`, order.ID)
 	if err != nil {
-		return fmt.Errorf("failed to create bundle sales records: %w", err)
+		return fmt.Errorf("failed to create individual sales records: %w", err)
 	}
 
-	// Update customer purchase frequency for each product
+	// Track discount usage for BUNDLE items (higher priority)
 	_, err = tx.Exec(`
-		INSERT INTO customer_purchase_frequency (customer_id, product_id, purchase_count, first_purchase_at, last_purchase_at)
+		INSERT INTO discount_usages (
+			discount_id, customer_id, order_id, usage_type, 
+			order_bundle_id, discount_amount, products_count
+		)
 		SELECT 
-			$1, s.product_id, s.quantity, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-		FROM sales s
-		WHERE s.order_id = $2
+			ob.discount_id, 
+			$1, 
+			ob.order_id, 
+			'bundle', 
+			ob.id, 
+			ob.bundle_discount_amount,
+			(SELECT COUNT(*) FROM order_bundle_products WHERE order_bundle_id = ob.id)
+		FROM order_bundles ob
+		WHERE ob.order_id = $2 
+			AND ob.discount_id IS NOT NULL 
+			AND ob.bundle_discount_amount > 0
+		ORDER BY ob.bundle_discount_amount DESC
+	`, userID, order.ID)
+	if err != nil {
+		return fmt.Errorf("failed to track discount usage for bundles: %w", err)
+	}
+
+	// Track discount usage for INDIVIDUAL items (lower priority)
+	_, err = tx.Exec(`
+		INSERT INTO discount_usages (
+			discount_id, customer_id, order_id, usage_type, 
+			order_item_id, discount_amount, products_count
+		)
+		SELECT 
+			oi.discount_id, 
+			$1, 
+			oi.order_id, 
+			'single', 
+			oi.id, 
+			oi.discount_amount,
+			1
+		FROM order_items oi
+		WHERE oi.order_id = $2 
+			AND oi.discount_id IS NOT NULL 
+			AND oi.discount_amount > 0
+		ORDER BY oi.discount_amount DESC
+	`, userID, order.ID)
+	if err != nil {
+		return fmt.Errorf("failed to track discount usage for individual items: %w", err)
+	}
+
+	// Update customer purchase frequency for ALL products (both bundle and individual)
+	_, err = tx.Exec(`
+		WITH product_purchases AS (
+			-- From bundle purchases
+			SELECT obp.product_id, obp.quantity
+			FROM order_bundles ob
+			JOIN order_bundle_products obp ON ob.id = obp.order_bundle_id
+			WHERE ob.order_id = $2
+			
+			UNION ALL
+			
+			-- From individual purchases
+			SELECT oi.product_id, oi.quantity
+			FROM order_items oi
+			WHERE oi.order_id = $2
+		)
+		INSERT INTO customer_purchase_frequency (
+			customer_id, product_id, purchase_count, 
+			first_purchase_at, last_purchase_at
+		)
+		SELECT 
+			$1, pp.product_id, pp.quantity, 
+			CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+		FROM product_purchases pp
 		ON CONFLICT (customer_id, product_id) 
 		DO UPDATE SET 
 			purchase_count = customer_purchase_frequency.purchase_count + EXCLUDED.purchase_count,
 			last_purchase_at = CURRENT_TIMESTAMP,
 			updated_at = CURRENT_TIMESTAMP
-	`, userID, orderID)
+	`, userID, order.ID)
 	if err != nil {
 		return fmt.Errorf("failed to update purchase frequency: %w", err)
+	}
+
+	// Optional: Create summary of savings for customer notification
+	var savingsSummary struct {
+		BundleSavings     sql.NullFloat64 `db:"bundle_savings"`
+		IndividualSavings sql.NullFloat64 `db:"individual_savings"`
+		TotalSavings      sql.NullFloat64 `db:"total_savings"`
+		BundleCount       int             `db:"bundle_count"`
+	}
+	
+	err = tx.Get(&savingsSummary, `
+		SELECT 
+			COALESCE(SUM(CASE WHEN s.sale_type = 'bundle' THEN s.discount_amount END), 0) as bundle_savings,
+			COALESCE(SUM(CASE WHEN s.sale_type = 'single' THEN s.discount_amount END), 0) as individual_savings,
+			COALESCE(SUM(s.discount_amount), 0) as total_savings,
+			COUNT(DISTINCT CASE WHEN s.sale_type = 'bundle' THEN s.bundle_id END) as bundle_count
+		FROM sales s
+		WHERE s.order_id = $1
+	`, order.ID)
+	if err != nil {
+		// Log but don't fail the transaction for summary
+		logging.Log.Channel("customer").Error("failed to calculate savings summary: %v", err)
+	} else {
+		// Log successful savings application
+		logging.Log.Channel("customer").Info(
+			"Order %d completed with bundle priority: Bundle savings: $%.2f (%d bundles), Individual savings: $%.2f, Total savings: $%.2f",
+			order.ID, 
+			savingsSummary.BundleSavings.Float64, 
+			savingsSummary.BundleCount,
+			savingsSummary.IndividualSavings.Float64, 
+			savingsSummary.TotalSavings.Float64,
+		)
 	}
 
 	if err = tx.Commit(); err != nil {
@@ -752,6 +1156,70 @@ func (s *OrderService) Pay(userID int, orderID int, paymentMethod string, transa
 	}
 
 	return nil
+}
+
+// Helper function to get discount priority information for an order
+func (s *OrderService) GetOrderDiscountSummary(orderID int) (*struct {
+	BundleDiscounts     []models.BundleDiscountInfo     `json:"bundle_discounts"`
+	IndividualDiscounts []models.IndividualDiscountInfo `json:"individual_discounts"`
+	TotalSavings        float64                  `json:"total_savings"`
+}, error) {
+
+	var bundleDiscounts []models.BundleDiscountInfo
+	err := s.db.Select(&bundleDiscounts, `
+		SELECT 
+			ob.bundle_id,
+			COUNT(obp.id) as product_count,
+			ob.bundle_original_total as original_total,
+			ob.bundle_discount_amount as discount_amount,
+			ROUND((ob.bundle_discount_amount / ob.bundle_original_total * 100), 2) as discount_percentage,
+			ob.bundle_final_total as final_total
+		FROM order_bundles ob
+		LEFT JOIN order_bundle_products obp ON ob.id = obp.order_bundle_id
+		WHERE ob.order_id = $1
+		GROUP BY ob.id, ob.bundle_id, ob.bundle_original_total, ob.bundle_discount_amount, ob.bundle_final_total
+		ORDER BY ob.bundle_discount_amount DESC
+	`, orderID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get bundle discount summary: %w", err)
+	}
+
+	var individualDiscounts []models.IndividualDiscountInfo
+	err = s.db.Select(&individualDiscounts, `
+		SELECT 
+			oi.product_id,
+			p.name as product_name,
+			oi.original_unit_price * oi.quantity as original_price,
+			oi.discount_amount,
+			oi.unit_price * oi.quantity as final_price
+		FROM order_items oi
+		JOIN products p ON oi.product_id = p.id
+		WHERE oi.order_id = $1 AND oi.discount_amount > 0
+		ORDER BY oi.discount_amount DESC
+	`, orderID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get individual discount summary: %w", err)
+	}
+
+	var totalSavings float64
+	err = s.db.Get(&totalSavings, `
+		SELECT COALESCE(SUM(discount_amount), 0) 
+		FROM sales 
+		WHERE order_id = $1
+	`, orderID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get total savings: %w", err)
+	}
+
+	return &struct {
+		BundleDiscounts     []models.BundleDiscountInfo     `json:"bundle_discounts"`
+		IndividualDiscounts []models.IndividualDiscountInfo `json:"individual_discounts"`
+		TotalSavings        float64                  `json:"total_savings"`
+	}{
+		BundleDiscounts:     bundleDiscounts,
+		IndividualDiscounts: individualDiscounts,
+		TotalSavings:        totalSavings,
+	}, nil
 }
 
 // GetReceipts returns all orders for a customer (receipt history)

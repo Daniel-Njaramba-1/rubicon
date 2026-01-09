@@ -3,6 +3,7 @@ package adminhdl
 import (
 	"net/http"
 	"rubicon/services/adminsvc"
+	"rubicon/util/logging"
 	"strconv"
 
 	"github.com/labstack/echo/v4"
@@ -17,6 +18,7 @@ func NewCustomerHandler(customerService *adminsvc.CustomerService) *CustomerHand
 }
 
 func (h *CustomerHandler) GetAllCustomers(c echo.Context) error {
+	logging.Log.Channel("admin").Info("GetAllCustomers called")
 	// page id from route param (fallback to 1)
 	pageID, err := strconv.Atoi(c.Param("page_id"))
 	if err != nil || pageID < 1 {

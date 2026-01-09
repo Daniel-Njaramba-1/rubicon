@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"rubicon/models"
+	"rubicon/util/logging"
 	"strings"
 
 	"github.com/jmoiron/sqlx"
@@ -496,160 +497,149 @@ func (s *CustomerService) ComputeFrequencyScoresAndRanks() error {
 // ComputeCustomerRankings creates a unified customer interest ranking system
 // This focuses on behavioral metrics rather than purchase frequency
 func (s *CustomerService) ComputeCustomerRankings() error {
+	logging.Log.Channel("admin").Info("ComputeCustomerRankings started")
+	
 	query := `
 		WITH normalized_metrics AS (
-			SELECT 
-				c.id as customer_id,
-				
-				-- Wishlist Metrics Aggregation
-				COALESCE(wishlist_agg.total_duration_days, 0) as wishlist_duration_days,
-				COALESCE(wishlist_agg.total_wishlist_views, 0) as wishlist_views,
-				
-				-- Search Metrics Aggregation  
-				COALESCE(search_agg.search_frequency, 0) as search_frequency,
-				COALESCE(search_agg.search_recency, 365) as search_recency, -- Default to 365 days if no searches
-				
-				-- Time Metrics Aggregation
-				COALESCE(time_agg.total_time_spent, 0) as total_time_spent,
-				COALESCE(time_agg.page_view_count, 0) as page_view_count
-				
-			FROM customers c
-			
-			-- Wishlist metrics aggregation
-			LEFT JOIN (
-				SELECT 
-					customer_id,
-					SUM(EXTRACT(DAYS FROM NOW() - wi.created_at)::int) as total_duration_days,
-					SUM(COALESCE(cpv.page_view_count, 0)) as total_wishlist_views
-				FROM wishlist_items wi
-				LEFT JOIN (
-					SELECT 
-						customer_id, 
-						product_id,
-						COUNT(*) as page_view_count
-					FROM customer_page_views 
-					GROUP BY customer_id, product_id
-				) cpv ON wi.customer_id = cpv.customer_id AND wi.product_id = cpv.product_id
-				GROUP BY customer_id
-			) wishlist_agg ON c.id = wishlist_agg.customer_id
-			
-			-- Search metrics aggregation
-			LEFT JOIN (
-				SELECT 
-					csq.customer_id,
-					COUNT(DISTINCT csq.id) as search_frequency,
-					COALESCE(EXTRACT(DAYS FROM NOW() - MAX(csq.created_at))::int, 365) as search_recency
-				FROM customer_search_queries csq
-				GROUP BY csq.customer_id
-			) search_agg ON c.id = search_agg.customer_id
-			
-			-- Time/engagement metrics aggregation
-			LEFT JOIN (
-				SELECT 
-					customer_id,
-					SUM(COALESCE(total_time_spent_on_product_page, 0)) as total_time_spent,
-					COUNT(*) as page_view_count
-				FROM customer_page_views
-				GROUP BY customer_id
-			) time_agg ON c.id = time_agg.customer_id
-			
-			WHERE c.is_active = true
-		),
-		
-		score_calculations AS (
-			SELECT 
-				*,
-				-- Wishlist Score (0-100): Duration weight 60%, Views weight 40%
-				LEAST(100, 
-					(LEAST(wishlist_duration_days / 10.0, 60)) +  -- Max 60 points for duration (10 days = 1 point)
-					(LEAST(wishlist_views * 2.0, 40))             -- Max 40 points for views (20 views = 40 points)
-				) as wishlist_score,
-				
-				-- Search Score (0-100): Frequency weight 70%, Recency weight 30%  
-				LEAST(100,
-					(LEAST(search_frequency * 5.0, 70)) +         -- Max 70 points for frequency (14 searches = 70 points)
-					(GREATEST(0, 30 - (search_recency / 12.17)))   -- Max 30 points for recency (0 days = 30 points, 365 days = 0 points)
-				) as search_score,
-				
-				-- Time Score (0-100): Time weight 60%, Views weight 40%
-				LEAST(100,
-					(LEAST(total_time_spent / 600.0, 60)) +       -- Max 60 points for time (10 hours = 60 points)
-					(LEAST(page_view_count * 2.0, 40))            -- Max 40 points for views (20 views = 40 points)
-				) as time_score
-				
-			FROM normalized_metrics
-		),
-		
-		ranked_scores AS (
-			SELECT 
-				*,
-				-- Calculate individual metric ranks
-				DENSE_RANK() OVER (ORDER BY wishlist_score DESC) as wishlist_rank,
-				DENSE_RANK() OVER (ORDER BY search_score DESC) as search_rank,
-				DENSE_RANK() OVER (ORDER BY time_score DESC) as time_rank,
-				
-				-- Composite Interest Score (weighted average)
-				-- Wishlist: 35%, Search: 35%, Time: 30%
-				ROUND((wishlist_score * 0.35) + (search_score * 0.35) + (time_score * 0.30), 2) as composite_interest_score
-				
-			FROM score_calculations
-		),
-		
-		final_rankings AS (
-			SELECT 
-				*,
-				-- Interest percentile
-				ROUND(PERCENT_RANK() OVER (ORDER BY composite_interest_score) * 100) as interest_percentile,
-				
-				-- Discount tier assignment
-				CASE 
-					WHEN composite_interest_score >= 85 THEN 'high'
-					WHEN composite_interest_score >= 65 THEN 'medium' 
-					WHEN composite_interest_score >= 40 THEN 'low'
-					ELSE 'none'
-				END as discount_tier
-				
-			FROM ranked_scores
-		)
-		
-		-- Insert/Update customer rankings (using product_id = 0 for global customer ranking)
-		INSERT INTO customer_rankings (
-			customer_id, product_id, wishlist_duration_days, wishlist_views,
-			wishlist_score, wishlist_rank, search_frequency, search_recency,
-			search_score, search_rank, total_time_spent, page_view_count,
-			time_score, time_rank, composite_interest_score, interest_percentile,
-			discount_tier, last_calculated
-		)
-		SELECT 
-			customer_id, 0, wishlist_duration_days, wishlist_views,
-			wishlist_score, wishlist_rank, search_frequency, search_recency,
-			search_score, search_rank, total_time_spent, page_view_count,
-			time_score, time_rank, composite_interest_score, interest_percentile,
-			discount_tier, NOW()
-		FROM final_rankings
-		
-		ON CONFLICT (customer_id, product_id) 
-		DO UPDATE SET
-			wishlist_duration_days = EXCLUDED.wishlist_duration_days,
-			wishlist_views = EXCLUDED.wishlist_views,
-			wishlist_score = EXCLUDED.wishlist_score,
-			wishlist_rank = EXCLUDED.wishlist_rank,
-			search_frequency = EXCLUDED.search_frequency,
-			search_recency = EXCLUDED.search_recency,
-			search_score = EXCLUDED.search_score,
-			search_rank = EXCLUDED.search_rank,
-			total_time_spent = EXCLUDED.total_time_spent,
-			page_view_count = EXCLUDED.page_view_count,
-			time_score = EXCLUDED.time_score,
-			time_rank = EXCLUDED.time_rank,
-			composite_interest_score = EXCLUDED.composite_interest_score,
-			interest_percentile = EXCLUDED.interest_percentile,
-			discount_tier = EXCLUDED.discount_tier,
-			last_calculated = EXCLUDED.last_calculated
+    SELECT 
+        c.id AS customer_id,
+        p.id AS product_id,
+        
+		-- Wishlist metrics (per customer per product)
+        COALESCE(SUM(EXTRACT(DAYS FROM NOW() - wi.created_at)::INT), 0) AS wishlist_duration_days,
+        COALESCE(SUM(COALESCE(cpv.page_view_count, 0)), 0) AS wishlist_views,
+        
+		-- Search metrics (per customer per product)
+        COALESCE(COUNT(DISTINCT csq.id), 0) AS search_frequency,
+        COALESCE(EXTRACT(DAYS FROM NOW() - MAX(csq.created_at))::INT, 365) AS search_recency,
+        
+		-- Engagement metrics (per customer per product)
+        COALESCE(SUM(cpv2.total_time_spent_on_product_page), 0) AS total_time_spent,
+        COALESCE(COUNT(cpv2.*), 0) AS page_view_count
+    FROM customers c
+    
+	CROSS JOIN products p
+    
+	-- Wishlist items
+    LEFT JOIN wishlist_items wi 
+        ON wi.customer_id = c.id AND wi.product_id = p.id
+    
+		-- Wishlist page views (specific to product)
+    LEFT JOIN (
+        SELECT 
+            customer_id, 
+            product_id,
+            COUNT(*) AS page_view_count
+        FROM customer_page_views
+        GROUP BY customer_id, product_id
+    ) cpv ON c.id = cpv.customer_id AND p.id = cpv.product_id
+    
+	-- Search queries (matching product name)
+    LEFT JOIN customer_search_queries csq
+        ON csq.customer_id = c.id AND csq.query ILIKE '%' || p.name || '%'
+    
+		-- Engagement page views (specific to product)
+    LEFT JOIN customer_page_views cpv2
+        ON cpv2.customer_id = c.id AND cpv2.product_id = p.id
+    WHERE c.is_active = TRUE
+    GROUP BY c.id, p.id
+),
+score_calculations AS (
+    SELECT 
+        *,
+        -- Wishlist Score (0-100): Duration weight 60%, Views weight 40%
+        LEAST(100, 
+            (LEAST(wishlist_duration_days / 10.0, 60)) +  -- Max 60 points for duration (10 days = 1 point)
+            (LEAST(wishlist_views * 2.0, 40))            -- Max 40 points for views (20 views = 40 points)
+        ) AS wishlist_score,
+        -- Search Score (0-100): Frequency weight 70%, Recency weight 30%  
+        LEAST(100,
+            (LEAST(search_frequency * 5.0, 70)) +        -- Max 70 points for frequency (14 searches = 70 points)
+            (GREATEST(0, 30 - (search_recency / 12.17))) -- Max 30 points for recency (0 days = 30 points, 365 days = 0 points)
+        ) AS search_score,
+        -- Time Score (0-100): Time weight 60%, Views weight 40%
+        LEAST(100,
+            (LEAST(total_time_spent / 600.0, 60)) +      -- Max 60 points for time (10 hours = 60 points)
+            (LEAST(page_view_count * 2.0, 40))           -- Max 40 points for views (20 views = 40 points)
+        ) AS time_score
+    FROM normalized_metrics
+),
+ranked_scores AS (
+    SELECT 
+        *,
+        -- Rankings per product
+        DENSE_RANK() OVER (PARTITION BY product_id ORDER BY wishlist_score DESC) AS wishlist_rank,
+        DENSE_RANK() OVER (PARTITION BY product_id ORDER BY search_score DESC) AS search_rank,
+        DENSE_RANK() OVER (PARTITION BY product_id ORDER BY time_score DESC) AS time_rank,
+        -- Composite Interest Score (weighted average)
+        ROUND((wishlist_score * 0.35) + (search_score * 0.35) + (time_score * 0.30), 2) AS composite_interest_score
+    FROM score_calculations
+),
+final_rankings AS (
+    SELECT 
+        rs.customer_id,
+        rs.product_id,
+        rs.wishlist_duration_days,
+        rs.wishlist_views,
+        rs.wishlist_score,
+        rs.wishlist_rank,
+        rs.search_frequency,
+        rs.search_recency,
+        rs.search_score,
+        rs.search_rank,
+        rs.total_time_spent,
+        rs.page_view_count,
+        rs.time_score,
+        rs.time_rank,
+        rs.composite_interest_score,
+        -- Interest percentile per product
+        ROUND(PERCENT_RANK() OVER (PARTITION BY rs.product_id ORDER BY rs.composite_interest_score) * 100) AS interest_percentile,
+        -- Discount tier assignment
+        CASE 
+            WHEN rs.composite_interest_score >= 85 THEN 'high'
+            WHEN rs.composite_interest_score >= 65 THEN 'medium' 
+            WHEN rs.composite_interest_score >= 40 THEN 'low'
+            ELSE 'none'
+        END AS discount_tier
+    FROM ranked_scores rs
+)
+INSERT INTO customer_rankings (
+    customer_id, product_id, wishlist_duration_days, wishlist_views,
+    wishlist_score, wishlist_rank, search_frequency, search_recency,
+    search_score, search_rank, total_time_spent, page_view_count,
+    time_score, time_rank, composite_interest_score, interest_percentile,
+    discount_tier, last_calculated
+)
+SELECT 
+    fr.customer_id, fr.product_id, fr.wishlist_duration_days, fr.wishlist_views,
+    fr.wishlist_score, fr.wishlist_rank, fr.search_frequency, fr.search_recency,
+    fr.search_score, fr.search_rank, fr.total_time_spent, fr.page_view_count,
+    fr.time_score, fr.time_rank, fr.composite_interest_score, fr.interest_percentile,
+    fr.discount_tier, NOW()
+FROM final_rankings fr
+ON CONFLICT (customer_id, product_id) 
+DO UPDATE SET
+    wishlist_duration_days = EXCLUDED.wishlist_duration_days,
+    wishlist_views = EXCLUDED.wishlist_views,
+    wishlist_score = EXCLUDED.wishlist_score,
+    wishlist_rank = EXCLUDED.wishlist_rank,
+    search_frequency = EXCLUDED.search_frequency,
+    search_recency = EXCLUDED.search_recency,
+    search_score = EXCLUDED.search_score,
+    search_rank = EXCLUDED.search_rank,
+    total_time_spent = EXCLUDED.total_time_spent,
+    page_view_count = EXCLUDED.page_view_count,
+    time_score = EXCLUDED.time_score,
+    time_rank = EXCLUDED.time_rank,
+    composite_interest_score = EXCLUDED.composite_interest_score,
+    interest_percentile = EXCLUDED.interest_percentile,
+    discount_tier = EXCLUDED.discount_tier,
+    last_calculated = EXCLUDED.last_calculated;
 	`
 	
 	_, err := s.db.Exec(query)
 	if err != nil {
+		logging.Log.Channel("admin").Error("ComputeCustomerRankings failed to execute query: %v", err)
 		return fmt.Errorf("failed to compute customer rankings: %w", err)
 	}
 	

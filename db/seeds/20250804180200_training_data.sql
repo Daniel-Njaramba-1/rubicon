@@ -279,10 +279,11 @@ INSERT INTO wishlist_items (customer_id, product_id, created_at)
 SELECT 
     c.id as customer_id,
     p.id as product_id,
-    CURRENT_TIMESTAMP - (RANDOM() * INTERVAL '60 days') as created_at
+    CURRENT_TIMESTAMP - (RANDOM() * INTERVAL '180 days') as created_at
 FROM customers c
 CROSS JOIN products p
-WHERE RANDOM() > 0.9; -- Each customer wishlists about 10% of products
+WHERE RANDOM() > 0.75  -- ~250% of customer-product pairs for more wishlist entries
+AND c.is_active = TRUE; 
 
 -- Insert Customer Page Views (lots of interaction data)
 INSERT INTO customer_page_views (
@@ -299,33 +300,27 @@ INSERT INTO customer_page_views (
 SELECT 
     c.id as customer_id,
     p.id as product_id,
-    FLOOR(RANDOM() * 10 + 1)::integer as images_viewed_count, -- 1-10 images viewed
+    FLOOR(RANDOM() * 15 + 1)::integer as images_viewed_count, -- 1-15 images viewed
     CASE WHEN RANDOM() > 0.8 THEN TRUE ELSE FALSE END as bounce_rate,
-    FLOOR(RANDOM() * 120 + 10)::integer as time_spent_on_reviews,       -- 10-130 seconds
-    FLOOR(RANDOM() * 180 + 15)::integer as time_spent_on_images,        -- 15-195 seconds
-    FLOOR(RANDOM() * 300 + 30)::integer as total_time_spent_on_product_page,  -- 30-330 seconds
+    FLOOR(RANDOM() * 180 + 20)::integer as time_spent_on_reviews,       -- 20-200 seconds
+    FLOOR(RANDOM() * 240 + 30)::integer as time_spent_on_images,        -- 30-270 seconds
+    FLOOR(RANDOM() * 600 + 60)::integer as total_time_spent_on_product_page,  -- 60-660 seconds
     CURRENT_TIMESTAMP - (RANDOM() * INTERVAL '30 days') as created_at,
     CURRENT_TIMESTAMP - (RANDOM() * INTERVAL '30 days') as updated_at
 FROM customers c
-CROSS JOIN products p
-WHERE RANDOM() > 0.85;
+CROSS JOIN products p;
 
 -- Insert search queries
 INSERT INTO customer_search_queries (customer_id, query, created_at)
 SELECT 
     c.id as customer_id,
-    queries.query,
-    CURRENT_TIMESTAMP - (RANDOM() * INTERVAL '60 days') as created_at
+    p.name AS query,  -- Use product name directly for exact matching
+    CURRENT_TIMESTAMP - (RANDOM() * INTERVAL '30 days') as created_at
 FROM customers c
-CROSS JOIN (
-    VALUES 
-        ('iphone'), ('samsung phone'), ('laptop'), ('gaming laptop'), 
-        ('headphones'), ('wireless earbuds'), ('nike shoes'), ('adidas sneakers'),
-        ('camera'), ('gaming mouse'), ('keyboard'), ('tablet'),
-        ('coffee maker'), ('vacuum cleaner'), ('smart tv'), ('fitness tracker'),
-        ('bluetooth speaker'), ('phone case'), ('charger'), ('backpack')
-) AS queries(query)
-WHERE RANDOM() > 0.7;
+CROSS JOIN products p
+CROSS JOIN generate_series(1, FLOOR(RANDOM() * 10 + 1)::INTEGER)  -- 1-10 searches per pair
+WHERE RANDOM() > 0.6  -- ~40% of customer-product pairs
+  AND c.is_active = TRUE;
 
 -- Insert clicks for search queries
 INSERT INTO customer_search_clicks (customer_id, search_id, product_id, created_at)
@@ -356,37 +351,47 @@ INSERT INTO orders (customer_id, status, subtotal_before_discount, total_discoun
 SELECT 
     c.id as customer_id,
     CASE 
-        WHEN RANDOM() > 0.1 THEN 'completed'
-        WHEN RANDOM() > 0.05 THEN 'pending'
+        WHEN RANDOM() > 0.05 THEN 'completed'  -- 95% completed
+        WHEN RANDOM() > 0.025 THEN 'pending'
         ELSE 'cancelled'
-    END as status,
+    END AS status,
     ROUND((RANDOM() * 800 + 50)::numeric, 2) as subtotal_before_discount,
     ROUND((RANDOM() * 50)::numeric, 2) as total_discount_amount,
     ROUND((RANDOM() * 800 + 50)::numeric, 2) as total_amount,
-    CURRENT_TIMESTAMP - (RANDOM() * INTERVAL '180 days') as created_at,
-    CURRENT_TIMESTAMP - (RANDOM() * INTERVAL '180 days') as updated_at
+    CURRENT_TIMESTAMP - (RANDOM() * INTERVAL '90 days') as created_at,
+    CURRENT_TIMESTAMP - (RANDOM() * INTERVAL '90 days') as updated_at
 FROM customers c
-WHERE RANDOM() > 0.3;
+CROSS JOIN generate_series(1, FLOOR(RANDOM() * 5 + 3)::INTEGER)  -- 3-7 orders per customer
+WHERE c.is_active = TRUE;
 
 -- Insert single order items (no bundle discount)
+WITH order_product_combinations AS (
+    SELECT 
+        o.id as order_id,
+        p.id as product_id,
+        pp.base_price,
+        o.created_at,
+        ROW_NUMBER() OVER (PARTITION BY o.id ORDER BY RANDOM()) as item_rank
+    FROM orders o
+    CROSS JOIN products p
+    JOIN product_pricing pp ON p.id = pp.product_id
+    WHERE RANDOM() > 0.5  -- Higher probability for more variety
+)
 INSERT INTO order_items (order_id, product_id, quantity, unit_price, original_unit_price, discount_id, discount_amount, line_total, created_at)
 SELECT 
-    o.id as order_id,
-    p.id as product_id,
-    FLOOR(RANDOM() * 3 + 1)::integer as quantity,
-    pp.base_price as unit_price,
-    pp.base_price as original_unit_price,
+    order_id,
+    product_id,
+    FLOOR(RANDOM() * 5 + 1)::integer as quantity,
+    base_price as unit_price,
+    base_price as original_unit_price,
     NULL as discount_id,
-    CASE WHEN RANDOM() > 0.8 THEN ROUND((RANDOM() * 20 + 5)::numeric, 2) ELSE 0 END as discount_amount,
-    (pp.base_price * FLOOR(RANDOM() * 3 + 1)::integer) - 
-        CASE WHEN RANDOM() > 0.8 THEN ROUND((RANDOM() * 20 + 5)::numeric, 2) ELSE 0 END as line_total,
-    o.created_at
-FROM orders o
-CROSS JOIN products p
-JOIN product_pricing pp ON p.id = pp.product_id
-WHERE RANDOM() > 0.7
-ORDER BY o.id, RANDOM()
-LIMIT (SELECT COUNT(*) * 2 FROM orders);
+    CASE WHEN RANDOM() > 0.8 THEN ROUND((RANDOM() * 10 + 5)::numeric, 2) ELSE 0 END as discount_amount,
+    (base_price * FLOOR(RANDOM() * 3 + 1)::integer) - 
+        CASE WHEN RANDOM() > 0.8 THEN ROUND((RANDOM() * 10 + 5)::numeric, 2) ELSE 0 END as line_total,
+    created_at
+FROM order_product_combinations
+WHERE item_rank <= (2 + FLOOR(RANDOM() * 3))::integer  -- Each order gets 2-4 items
+ORDER BY order_id, product_id;
 
 -- Insert payments
 INSERT INTO payments (order_id, payment_method, amount, status, transaction_id, created_at, updated_at)
@@ -414,19 +419,19 @@ INSERT INTO sales (
     order_id, product_id, sale_type, quantity, unit_price, discount_applied, discount_amount, final_unit_price, line_total, discount_data, created_at
 )
 SELECT 
-    soi.order_id,
-    soi.product_id,
+    oi.order_id,
+    oi.product_id,
     'single' as sale_type,
-    soi.quantity,
-    soi.unit_price,
-    CASE WHEN soi.discount_amount > 0 THEN TRUE ELSE FALSE END as discount_applied,
-    soi.discount_amount,
-    soi.unit_price - (soi.discount_amount / NULLIF(soi.quantity, 0)),
-    soi.line_total,
-    CASE WHEN soi.discount_amount > 0 THEN jsonb_build_object('discount_amount', soi.discount_amount) ELSE '{}'::jsonb END,
-    soi.created_at
-FROM single_order_items soi
-JOIN orders o ON soi.order_id = o.id
+    oi.quantity,
+    oi.unit_price,
+    CASE WHEN oi.discount_amount > 0 THEN TRUE ELSE FALSE END as discount_applied,
+    oi.discount_amount,
+    oi.unit_price - (oi.discount_amount / NULLIF(oi.quantity, 0)),
+    oi.line_total,
+    CASE WHEN oi.discount_amount > 0 THEN jsonb_build_object('discount_amount', oi.discount_amount) ELSE '{}'::jsonb END,
+    oi.created_at
+FROM order_items oi
+JOIN orders o ON oi.order_id = o.id
 WHERE o.status = 'completed';
 
 -- +goose StatementEnd
@@ -436,7 +441,7 @@ WHERE o.status = 'completed';
 TRUNCATE TABLE
     sales,
     payments,
-    single_order_items,
+    order_items,
     orders,
     cart_items,
     customer_search_clicks,

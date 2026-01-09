@@ -47,6 +47,20 @@ func (h *ProductHandler) GetProductCards(c echo.Context) error {
 	return c.JSON(http.StatusOK, page)
 }
 
+func (h *ProductHandler) GetBundles(c echo.Context) error {
+	userID, ok := c.Get("userID").(int)
+    if !ok {
+        return c.JSON(http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+    }
+
+    bundles, err := h.productService.GetBundles(userID)
+    if err != nil {
+        return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+    }
+
+    return c.JSON(http.StatusOK, bundles)
+}
+
 func (h *ProductHandler) GetProductWithDetails(c echo.Context) error {
 	userID, ok := c.Get("userID").(int)
 	if !ok {

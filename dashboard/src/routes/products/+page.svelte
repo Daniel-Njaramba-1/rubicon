@@ -6,12 +6,14 @@
     import * as Card from "$lib/components/ui/card/index";
     import * as Select from "$lib/components/ui/select/index";
     import * as Pagination from "$lib/components/ui/pagination/index";
+
+    import { toast } from "svelte-sonner";
     
     import { Button } from "$lib/components/ui/button/index";
     import { Input } from "$lib/components/ui/input/index";
     import { Label } from "$lib/components/ui/label/index";
 
-    import { Search, Plus, Upload, Eye, ChevronLeft, ChevronRight } from "lucide-svelte";
+    import { Search, Plus, Upload, Eye, ChevronLeft, ChevronRight, ChartColumn, TrendingUp } from "lucide-svelte";
     import { MediaQuery } from "svelte/reactivity";
 
     import { productCards, productHelpers, isLoading, error, type CreateProductRequest, type ProductCard } from "$lib/stores/product";
@@ -40,6 +42,23 @@
     let imageFile: File | null = $state<File | null>(null);
     let imagePreview: string | null = $state<string | null>(null);
     let newProductLoading = $state<boolean>(false);
+
+    // Analysis state
+    let isRunningApriori = $state<boolean>(false);
+    let isRunningArima = $state<boolean>(false);
+    let analysisResult = $state<string | null>(null);
+    let analysisError = $state<string | null>(null);
+
+    let isUpdatingMetrics = $state<boolean>(false);
+
+    let isRunningDiscounts = $state<boolean>(false);
+    
+    
+    async function runUpdateMetrics() {
+        isUpdatingMetrics = true;
+        await productHelpers.updateAllProductMetrics();
+        isUpdatingMetrics = false;
+    }
 
     // Media query for responsive pagination
     const isDesktop = new MediaQuery("(min-width: 768px)");
@@ -128,6 +147,93 @@
         selectedCategoryFilter = "";
         currentPage = 1;
         fetchProducts();
+    }
+
+    // Run Apriori analysis
+    async function runAprioriAnalysis() {
+        isRunningApriori = true;
+        analysisResult = null;
+        analysisError = null;
+
+        try {
+            const response = await fetch('http://localhost:5872/analytics/basket-affinity', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    min_support: 0.01,
+                    min_confidence: 0.5,
+                    min_lift: 1.0
+                })
+            });
+
+            const data = await response.json();
+            
+            if (data.success) {
+                analysisResult = `Apriori analysis completed successfully!\n\n` +
+                    `Transactions processed: ${data.transactions_processed}\n` +
+                    `Frequent itemsets found: ${data.frequent_itemsets_found}\n` +
+                    `Association rules found: ${data.association_rules_found}\n` +
+                    `Rules saved: ${data.rules_saved}`;
+            } else {
+                analysisError = data.error || 'Failed to run Apriori analysis';
+            }
+        } catch (err) {
+            analysisError = 'Failed to connect to analysis service';
+            console.error('Apriori analysis error:', err);
+        } finally {
+            isRunningApriori = false;
+        }
+    }
+
+    // Run ARIMA analysis
+    async function runArimaAnalysis() {
+        isRunningArima = true;
+        analysisResult = null;
+        analysisError = null;
+
+        try {
+            const response = await fetch('http://localhost:5872/analytics/arima', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    forecast_days: 30,
+                    min_data_points: 10
+                })
+            });
+
+            const data = await response.json();
+            
+            if (data.success) {
+                analysisResult = `ARIMA analysis completed successfully!\n\n` +
+                    `Products analyzed: ${data.products_analyzed}\n` +
+                    `Products skipped: ${data.products_skipped}\n` +
+                    `Predictions saved: ${data.predictions_saved}`;
+                
+                if (data.errors && data.errors.length > 0) {
+                    analysisResult += `\n\nErrors encountered:\n${data.errors.slice(0, 3).join('\n')}`;
+                    if (data.errors.length > 3) {
+                        analysisResult += `\n... and ${data.errors.length - 3} more errors`;
+                    }
+                }
+            } else {
+                analysisError = data.error || 'Failed to run ARIMA analysis';
+            }
+        } catch (err) {
+            analysisError = 'Failed to connect to analysis service';
+            console.error('ARIMA analysis error:', err);
+        } finally {
+            isRunningArima = false;
+        }
+    }
+
+    // Clear analysis results
+    function clearAnalysisResults() {
+        analysisResult = null;
+        analysisError = null;
     }
 
     // Brand and category trigger content for create form
@@ -235,12 +341,207 @@
         <h2 class="text-2xl font-bold">Products</h2>
         
         <div class="flex items-center gap-3">
+            <Button onclick={runUpdateMetrics} disabled={isUpdatingMetrics} variant="outline">
+                {isUpdatingMetrics ? 'Running...' : 'Product Metrics'}
+            </Button>
+
+            <Button onclick={runAprioriAnalysis} disabled={isRunningApriori} variant="outline">
+                <ChartColumn class="w-4 h-4 mr-2" />
+                {isRunningApriori ? 'Running...' : 'Apriori Analysis'}
+            </Button>
+            
+            <Button onclick={runArimaAnalysis} disabled={isRunningArima} variant="outline">
+                <TrendingUp class="w-4 h-4 mr-2" />
+                {isRunningArima ? 'Running...' : 'ARIMA Analysis'}
+            </Button>
+            
             <Button onclick={handleCreateProduct}>
                 <Plus class="w-4 h-4 mr-2" />
                 Add Product
             </Button>
         </div>
     </div>
+
+    <!-- Discount-generation section -->
+        <div class="mt-6 p-4 border rounded-md bg-muted/20">
+            <h3 class="text-lg font-semibold mb-3">Discount Generation</h3>
+
+            <div class="grid grid-cols-2 md:grid-cols-3 gap-3">
+                <Button
+                    onclick={async () => {
+                        isRunningDiscounts = true;
+                        const res = await productHelpers.generateBundleDiscounts();
+                        if (!res.success) toast.error('error generating bundle discount');
+                        else toast.success('Bundle discounts generated');
+                        isRunningDiscounts = false;
+                    }}
+                    disabled={isRunningDiscounts}
+                    variant="outline"
+                >
+                    Bundle Discounts
+                </Button>
+
+                <Button
+                    onclick={async () => {
+                        isRunningDiscounts = true;
+                        const res = await productHelpers.generateCustomerInterestDiscounts();
+                        if (!res.success) toast.error('error generating customer interest discounts');
+                        else toast.success('Customer-interest discounts generated');
+                        isRunningDiscounts = false;
+                    }}
+                    disabled={isRunningDiscounts}
+                    variant="outline"
+                >
+                    Interest Discounts
+                </Button>
+
+                <Button
+                    onclick={async () => {
+                        isRunningDiscounts = true;
+                        const res = await productHelpers.generatePurchaseFrequencyDiscounts();
+                        if (!res.success) toast.error('error generating purchase frequency discounts');
+                        else toast.success('Purchase-frequency discounts generated');
+                        isRunningDiscounts = false;
+                    }}
+                    disabled={isRunningDiscounts}
+                    variant="outline"
+                >
+                    Frequency Discounts
+                </Button>
+
+                <Button
+                    onclick={async () => {
+                        isRunningDiscounts = true;
+                        const res = await productHelpers.generateFastVelocityDiscounts();
+                        if (!res.success) toast.error('error generating fast velocity discounts');
+                        else toast.success('Fast-velocity discounts generated');
+                        isRunningDiscounts = false;
+                    }}
+                    disabled={isRunningDiscounts}
+                    variant="outline"
+                >
+                    Fast-Velocity Discounts
+                </Button>
+
+                <Button
+                    onclick={async () => {
+                        isRunningDiscounts = true;
+                        const res = await productHelpers.generateClearanceDiscounts();
+                        if (!res.success) toast.error('error generating clearance discounts');
+                        else toast.success('Clearance discounts generated');
+                        isRunningDiscounts = false;
+                    }}
+                    disabled={isRunningDiscounts}
+                    variant="outline"
+                >
+                    Clearance Discounts
+                </Button>
+            </div>
+        </div>
+
+        <!-- Mock Discount-generation section -->
+        <div class="mt-6 p-4 border rounded-md bg-muted/20">
+            <h3 class="text-lg font-semibold mb-3">Mock Discount Generation</h3>
+
+            <div class="grid grid-cols-2 md:grid-cols-3 gap-3">
+                <Button
+                    onclick={async () => {
+                        isRunningDiscounts = true;
+                        const res = await productHelpers.mockGenerateBundleDiscounts();
+                        if (!res.success) toast.error('error generating bundle discount');
+                        else toast.success('Bundle discounts generated');
+                        isRunningDiscounts = false;
+                    }}
+                    disabled={isRunningDiscounts}
+                    variant="outline"
+                >
+                    Mock Bundle Discounts
+                </Button>
+
+                <Button
+                    onclick={async () => {
+                        isRunningDiscounts = true;
+                        const res = await productHelpers.mockGenerateCustomerInterestDiscounts();
+                        if (!res.success) toast.error('error generating customer interest discounts');
+                        else toast.success('Customer-interest discounts generated');
+                        isRunningDiscounts = false;
+                    }}
+                    disabled={isRunningDiscounts}
+                    variant="outline"
+                >
+                    Mock Interest Discounts
+                </Button>
+
+                <Button
+                    onclick={async () => {
+                        isRunningDiscounts = true;
+                        const res = await productHelpers.mockGeneratePurchaseFrequencyDiscounts();
+                        if (!res.success) toast.error('error generating purchase frequency discounts');
+                        else toast.success('Purchase-frequency discounts generated');
+                        isRunningDiscounts = false;
+                    }}
+                    disabled={isRunningDiscounts}
+                    variant="outline"
+                >
+                    Mock Frequency Discounts
+                </Button>
+
+                <Button
+                    onclick={async () => {
+                        isRunningDiscounts = true;
+                        const res = await productHelpers.mockGenerateFastVelocityDiscounts();
+                        if (!res.success) toast.error('error generating fast velocity discounts');
+                        else toast.success('Fast-velocity discounts generated');
+                        isRunningDiscounts = false;
+                    }}
+                    disabled={isRunningDiscounts}
+                    variant="outline"
+                >
+                    Mock Fast-Velocity Discounts
+                </Button>
+
+                <Button
+                    onclick={async () => {
+                        isRunningDiscounts = true;
+                        const res = await productHelpers.mockGenerateClearanceDiscounts();
+                        if (!res.success) toast.error('error generating clearance discounts');
+                        else toast.success('Clearance discounts generated');
+                        isRunningDiscounts = false;
+                    }}
+                    disabled={isRunningDiscounts}
+                    variant="outline"
+                >
+                    Mock Clearance Discounts
+                </Button>
+            </div>
+        </div>
+
+    <!-- Analysis Results -->
+    {#if analysisResult || analysisError}
+        <div class="mb-6">
+            {#if analysisResult}
+                <div class="border border-green-300 bg-green-50 p-4 rounded-lg">
+                    <div class="flex items-center justify-between">
+                        <div class="text-green-800 whitespace-pre-line">{analysisResult}</div>
+                        <Button variant="ghost" size="sm" onclick={clearAnalysisResults} class="text-green-600 hover:text-green-800">
+                            ×
+                        </Button>
+                    </div>
+                </div>
+            {/if}
+            
+            {#if analysisError}
+                <div class="border border-red-300 bg-red-50 p-4 rounded-lg">
+                    <div class="flex items-center justify-between">
+                        <div class="text-red-800">{analysisError}</div>
+                        <Button variant="ghost" size="sm" onclick={clearAnalysisResults} class="text-red-600 hover:text-red-800">
+                            ×
+                        </Button>
+                    </div>
+                </div>
+            {/if}
+        </div>
+    {/if}
     
     <!-- Search and Filters -->
     <div class="mb-6 space-y-4">

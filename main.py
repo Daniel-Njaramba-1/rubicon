@@ -10,6 +10,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 import pandas as pd
 import numpy as np
+import json
 from statsmodels.tsa.arima.model import ARIMA
 from mlxtend.frequent_patterns import apriori, association_rules
 from mlxtend.preprocessing import TransactionEncoder
@@ -23,7 +24,12 @@ if not database_url:
     raise ValueError("Database URL env var is not set")
 
 # Use SQLAlchemy engine for connection pooling and management
-engine = create_engine(database_url)
+engine = create_engine(
+    database_url,
+    pool_pre_ping=True,  # Verify connections before use
+    pool_recycle=3600,   # Recycle connections every hour
+    echo=False            # Set to True for SQL debugging
+)
 
 app = Flask(__name__)
 CORS(app)
@@ -43,40 +49,60 @@ def crawl_serp(product_id):
             return jsonify({'success': False, 'error': f'Product with id {product_id} not found'}), 404
         
         product_name = product_record[0]
-        max_results = request.json.get('max_results', 10) if request.json else 10
+        max_results = request.json.get('max_results', 20) if request.json else 20
 
         # Step 2: Scrape SERP (this is a long I/O operation, done outside the DB transaction)
         scraper = RateLimitedSERPScraper(min_delay=5, max_delay=10)
-        serp_results = scraper.scrape_product_prices(product_id, product_name, max_results)
+        serp_results = scraper.scrape_product_prices_enhanced(product_id, product_name, max_results)
 
         if not serp_results:
             return jsonify({'success': False, 'error': 'No results found during scraping'}), 404
 
         # Step 3: Analyze the prices from the scraped data
-        price_analysis = scraper.analyse_prices(serp_results)
+        price_analysis = scraper.analyse_prices_enhanced(serp_results)
 
         # Step 4: Save scrape results and analysis in a single atomic transaction
         with engine.connect() as conn:
             with conn.begin() as transaction:
                 try:
                     # Save price recommendation and get its ID
-                    price_rec = PriceRecommendation(
-                        product_id=product_id,
-                        median_price=price_analysis.get('median_price'),
-                        min_price=price_analysis.get('min_price'),
-                        max_price=price_analysis.get('max_price'),
-                        created_at=datetime.now()
-                    )
                     price_rec_result = conn.execute(text("""
-                        INSERT INTO price_recommendations (product_id, median_price, min_price, max_price, created_at)
-                        VALUES (:product_id, :median_price, :min_price, :max_price, :created_at)
+                        INSERT INTO price_recommendations (
+                            product_id, 
+                            median_price, 
+                            min_price, 
+                            max_price, 
+                            weighted_average, 
+                            price_count, 
+                            average_confidence, 
+                            high_confidence_count, 
+                            calculation_method,
+                            created_at
+                        )
+                        VALUES (
+                            :product_id, 
+                            :median_price, 
+                            :min_price, 
+                            :max_price, 
+                            :weighted_average, 
+                            :price_count, 
+                            :average_confidence, 
+                            :high_confidence_count, 
+                            :calculation_method,
+                            :created_at
+                        )
                         RETURNING id
                     """), {
-                        "product_id": price_rec.product_id,
-                        "median_price": price_rec.median_price,
-                        "min_price": price_rec.min_price,
-                        "max_price": price_rec.max_price,
-                        "created_at": price_rec.created_at
+                        "product_id": product_id,
+                        "median_price": price_analysis.get('median_price'),
+                        "min_price": price_analysis.get('min_price'),
+                        "max_price": price_analysis.get('max_price'),
+                        "weighted_average": price_analysis.get('weighted_average'),
+                        "price_count": price_analysis.get('price_count'),
+                        "average_confidence": price_analysis.get('average_confidence'),
+                        "high_confidence_count": price_analysis.get('high_confidence_count'),
+                        "calculation_method": price_analysis.get('calculation_method'),
+                        "created_at": datetime.now()
                     })
                     price_rec_row = price_rec_result.fetchone()
                     if price_rec_row is None:
@@ -84,14 +110,37 @@ def crawl_serp(product_id):
                         return jsonify({'success': False, 'error': 'Failed to insert price recommendation'}), 500
                     price_rec_id = price_rec_row[0]
 
+                    # Insert each SERP result
                     for result_dict in serp_results:
                         # Parse the datetime string back to datetime object
                         scraped_at = datetime.fromisoformat(result_dict['scraped_at'])
                         
                         # Insert SERP result directly from dict
                         conn.execute(text("""
-                            INSERT INTO serp_results (product_id, price_recommendation_id, title, snippet, link, source, extracted_price, search_query, scraped_at)
-                            VALUES (:product_id, :price_recommendation_id, :title, :snippet, :link, :source, :extracted_price, :search_query, :scraped_at)
+                            INSERT INTO serp_results (
+                                product_id, 
+                                price_recommendation_id, 
+                                title, 
+                                snippet, 
+                                link, 
+                                source, 
+                                extracted_price, 
+                                price_confidence,
+                                search_query, 
+                                scraped_at
+                            )
+                            VALUES (
+                                :product_id, 
+                                :price_recommendation_id, 
+                                :title, 
+                                :snippet, 
+                                :link, 
+                                :source, 
+                                :extracted_price, 
+                                :price_confidence,
+                                :search_query, 
+                                :scraped_at
+                            )
                         """), {
                             "product_id": result_dict['product_id'],
                             "price_recommendation_id": price_rec_id,
@@ -100,6 +149,7 @@ def crawl_serp(product_id):
                             "link": result_dict['link'],
                             "source": result_dict['source'],
                             "extracted_price": result_dict['extracted_price'],
+                            "price_confidence": result_dict.get('price_confidence', 0.5),
                             "search_query": result_dict['search_query'],
                             "scraped_at": scraped_at
                         })
@@ -123,16 +173,25 @@ def crawl_serp(product_id):
 @app.route('/analytics/arima', methods=['POST'])
 def perform_arima_analysis():
     """Perform ARIMA analysis on sales to determine low stock or fast velocity"""
+    # Always create the dict – even if we later overwrite parts of it.
+    results = {
+        'success': True,
+        'products_analyzed': 0,
+        'products_skipped': 0,
+        'predictions_saved': 0,
+        'errors': []
+    }
     try:
         # Get parameters from request
         data = request.json or {}
-        forecast_dats = data.get('forecast_days', 30)
+        forecast_days = data.get('forecast_days', 30)
         min_data_points = data.get('min_data_points', 10)
 
         results = {
             'success': True,
             'products_analyzed': 0,
             'products_skipped': 0,
+            'predictions_saved': 0,
             'errors': []
         }
 
@@ -153,6 +212,7 @@ def perform_arima_analysis():
             products = conn.execute(products_query, {"min_data_points": min_data_points}).fetchall()
 
             for product in products:
+                product_id = None  # Initialize product_id outside the try block
                 try:
                     product_id = product[0]
                     product_name = product[1]
@@ -222,14 +282,20 @@ def perform_arima_analysis():
                             results['predictions_saved'] += forecast_days
                     
                     except Exception as arima_error:
-                        results['errors'].append(f"ARIMA failed for product {product_id}: {str(arima_error)}")
+                        if product_id is not None:
+                            results['errors'].append(f"ARIMA failed for product {product_id}: {str(arima_error)}")
+                        else:
+                            results['errors'].append(f"ARIMA failed for unknown product: {str(arima_error)}")
                         results['products_skipped'] += 1
                         continue
                     
                     results['products_analyzed'] += 1
                     
                 except Exception as product_error:
-                    results['errors'].append(f"Error processing product {product_id}: {str(product_error)}")
+                    if product_id is not None:
+                        results['errors'].append(f"Error processing product {product_id}: {str(product_error)}")
+                    else:
+                        results['errors'].append(f"Error processing unknown product: {str(product_error)}")
                     results['products_skipped'] += 1
                     continue
         
@@ -239,17 +305,29 @@ def perform_arima_analysis():
             'success': False, 
             'error': str(e),
             'products_analyzed': results.get('products_analyzed', 0),
-            'products_skipped': results.get('products_skipped', 0)
+            'products_skipped': results.get('products_skipped', 0),
+            'predictions_saved': results.get('predictions_saved', 0)
         }), 500
     
 """
     Basket Affinity
-    Analyse all sales from single order items
-    Determine which products are sold together
+    Traditional Market Basket Analysis
+    Determine which products are frequently bought together in the same transaction
 """
 @app.route('/analytics/basket-affinity', methods=['POST'])
 def perform_basket_affinity_analysis():
-    """Perform market basket analysis on all sales data"""
+    """Perform traditional market basket analysis on multi-item orders"""
+
+    results = {
+        'success': True,
+        'transactions_processed': 0,
+        'frequent_itemsets_found': 0,
+        'association_rules_found': 0,
+        'rules_saved': 0,
+        'old_rules_deleted': 0,
+        'errors': []
+    }
+    
     try:
         # Get parameters from request
         data = request.json or {}
@@ -257,20 +335,11 @@ def perform_basket_affinity_analysis():
         min_confidence = data.get('min_confidence', 0.5)  # 50%
         min_lift = data.get('min_lift', 1.0)
         
-        results = {
-            'success': True,
-            'transactions_processed': 0,
-            'frequent_itemsets_found': 0,
-            'association_rules_found': 0,
-            'rules_saved': 0,
-            'errors': []
-        }
-        
         with engine.connect() as conn:
             # Get transaction data (orders with multiple items)
             transactions_query = text("""
                 WITH order_products AS (
-                    -- Single product orders
+                    -- Multi-product orders for traditional basket analysis
                     SELECT 
                         oi.order_id,
                         oi.product_id,
@@ -286,31 +355,32 @@ def perform_basket_affinity_analysis():
                     ARRAY_AGG(product_name ORDER BY product_id) as product_names
                 FROM order_products
                 GROUP BY order_id
-                HAVING COUNT(DISTINCT product_id) > 1  -- Only multi-item transactions
+                HAVING COUNT(DISTINCT product_id) >= 2  -- Multi-item transactions only
                 ORDER BY order_id
             """)
             
-            transactions = conn.execute(transactions_query).fetchall()
-            results['transactions_processed'] = len(transactions)
-            
-            if len(transactions) < 10:
-                return jsonify({
-                    'success': False,
-                    'error': 'Insufficient transaction data for basket analysis (need at least 10 multi-item transactions)',
-                    'transactions_found': len(transactions)
-                })
-            
-            # Prepare transaction data for mlxtend
+            transactions_result = conn.execute(transactions_query)
             transaction_list = []
-            for transaction in transactions:
-                # Convert product IDs to strings for better handling
+            
+            for transaction in transactions_result:
                 product_ids = [str(pid) for pid in transaction[1]]
                 transaction_list.append(product_ids)
             
+            results['transactions_processed'] = len(transaction_list)
+            
+            if len(transaction_list) < 5:
+                return jsonify({
+                    'success': False,
+                    'error': 'Insufficient transaction data for basket analysis (need at least 5 multi-item transactions)',
+                    'transactions_found': len(transaction_list)
+                })
+            
             # Create binary matrix using TransactionEncoder
             te = TransactionEncoder()
-            te_array = te.fit(transaction_list).transform(transaction_list)
-            df_transactions = pd.DataFrame(te_array, columns=te.columns_)
+            X = te.fit(transaction_list).transform(transaction_list)
+            # Convert to numpy array to ensure compatibility
+            X_array = np.array(X)
+            df_transactions = pd.DataFrame(X_array, columns=te.columns_)
             
             # Find frequent itemsets
             frequent_itemsets = apriori(df_transactions, min_support=min_support, use_colnames=True)
@@ -341,46 +411,80 @@ def perform_basket_affinity_analysis():
                     'frequent_itemsets_found': results['frequent_itemsets_found']
                 })
             
-            # Save rules to database
-            with conn.begin() as transaction:
-                # Clear existing affinity rules
-                conn.execute(text("DELETE FROM basket_affinity WHERE last_calculated < NOW() - INTERVAL '30 days'"))
-                
-                for _, rule in rules.iterrows():
-                    # Convert frozensets to sorted lists for consistent storage
-                    antecedents = sorted([int(x) for x in rule['antecedents']])
-                    consequents = sorted([int(x) for x in rule['consequents']])
-                    all_products = sorted(antecedents + consequents)
+        # Save rules to database - create new connection for transaction
+        with engine.connect() as write_conn:
+            with write_conn.begin() as transaction:
+                try:
+                    # Clear old existing affinity rules (older than 30 days)
+                    delete_query = text("DELETE FROM basket_affinity WHERE last_calculated < CURRENT_TIMESTAMP - INTERVAL '30 days'")
+                    result = write_conn.execute(delete_query)
+                    results['old_rules_deleted'] = result.rowcount
                     
-                    # Calculate transaction count for this rule
-                    rule_transaction_count = int(rule['support'] * len(transaction_list))
-                    
-                    try:
-                        conn.execute(text("""
-                            INSERT INTO basket_affinity 
-                            (product_ids, support, confidence, lift, transaction_count, last_calculated)
-                            VALUES (:product_ids, :support, :confidence, :lift, :transaction_count, NOW())
-                            ON CONFLICT (product_ids) 
-                            DO UPDATE SET
-                                support = EXCLUDED.support,
-                                confidence = EXCLUDED.confidence,
-                                lift = EXCLUDED.lift,
-                                transaction_count = EXCLUDED.transaction_count,
-                                last_calculated = NOW()
-                        """), {
-                            "product_ids": all_products,
-                            "support": float(rule['support']),
-                            "confidence": float(rule['confidence']),
-                            "lift": float(rule['lift']),
-                            "transaction_count": rule_transaction_count
-                        })
-                        results['rules_saved'] += 1
+                    for _, rule in rules.iterrows():
+                        # Convert frozensets to sorted lists for consistent storage
+                        antecedents = sorted([int(x) for x in rule['antecedents']])
+                        consequents = sorted([int(x) for x in rule['consequents']])
+                        all_products = sorted(antecedents + consequents)
                         
-                    except Exception as rule_error:
-                        results['errors'].append(f"Failed to save rule {antecedents} -> {consequents}: {str(rule_error)}")
-                        continue
-                
-                transaction.commit()
+                        # Calculate transaction count for this rule
+                        rule_transaction_count = int(rule['support'] * len(transaction_list))
+                        
+                        try:
+                            # Convert product_ids to JSON string for JSONB storage
+                            product_ids_json = json.dumps(all_products)
+                            
+                            # First try to find existing rule with same product_ids
+                            existing_rule = write_conn.execute(text("""
+                                SELECT id FROM basket_affinity 
+                                WHERE product_ids = :product_ids::jsonb
+                            """), {
+                                "product_ids": product_ids_json
+                            }).fetchone()
+                            
+                            if existing_rule:
+                                # Update existing rule
+                                write_conn.execute(text("""
+                                    UPDATE basket_affinity 
+                                    SET support = :support,
+                                        confidence = :confidence,
+                                        lift = :lift,
+                                        transaction_count = :transaction_count,
+                                        last_calculated = CURRENT_TIMESTAMP
+                                    WHERE id = :id
+                                """), {
+                                    "support": float(rule['support']),
+                                    "confidence": float(rule['confidence']),
+                                    "lift": float(rule['lift']),
+                                    "transaction_count": rule_transaction_count,
+                                    "id": existing_rule[0]
+                                })
+                            else:
+                                # Insert new rule
+                                write_conn.execute(text("""
+                                    INSERT INTO basket_affinity 
+                                    (product_ids, support, confidence, lift, transaction_count, last_calculated)
+                                    VALUES (:product_ids::jsonb, :support, :confidence, :lift, :transaction_count, CURRENT_TIMESTAMP)
+                                """), {
+                                    "product_ids": product_ids_json,
+                                    "support": float(rule['support']),
+                                    "confidence": float(rule['confidence']),
+                                    "lift": float(rule['lift']),
+                                    "transaction_count": rule_transaction_count
+                                })
+                            
+                            results['rules_saved'] += 1
+                            
+                        except Exception as rule_error:
+                            results['errors'].append(f"Failed to save rule {antecedents} -> {consequents}: {str(rule_error)}")
+                            continue
+                    
+                    # Transaction will auto-commit when exiting the 'with' block successfully
+                    
+                except Exception as db_error:
+                    # Transaction will auto-rollback on exception
+                    error_msg = f"Database transaction failed: {str(db_error)}"
+                    results['errors'].append(error_msg)
+                    raise db_error
         
         return jsonify(results)
         
@@ -390,6 +494,7 @@ def perform_basket_affinity_analysis():
             'error': str(e),
             'transactions_processed': results.get('transactions_processed', 0)
         }), 500
+
 
 
 

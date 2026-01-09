@@ -65,11 +65,11 @@
                         <div class="text-right">
                             {#if item.discounted_price}
                                 <div class="font-semibold">${item.discounted_price}</div>
-                                <div class="text-xs text-gray-500 line-through">${item.product_base_price}</div>
+                                <div class="text-xs text-gray-500 line-through">Ksh{item.product_base_price}</div>
                             {:else}
-                                <div class="font-semibold">${item.product_base_price}</div>
+                                <div class="font-semibold">Ksh{item.product_base_price}</div>
                             {/if}
-                            <div class="text-sm text-gray-600">Line: ${item.item_total}</div>
+                            <div class="text-sm text-gray-600">Line: Ksh{item.item_total}</div>
                         </div>
                     </div>
                 {/each}
@@ -77,15 +77,15 @@
                 <div class="flex items-center justify-end gap-8 pt-4">
                     <div class="text-right">
                         <div class="text-sm text-gray-500">Subtotal</div>
-                        <div class="font-medium">${cart.subtotal_before_discount}</div>
+                        <div class="font-medium">Ksh{cart.subtotal_before_discount}</div>
                     </div>
                     <div class="text-right">
                         <div class="text-sm text-gray-500">Discounts</div>
-                        <div class="font-medium text-green-700">-${cart.total_discount_amount}</div>
+                        <div class="font-medium text-green-700">-Ksh{cart.total_discount_amount}</div>
                     </div>
                     <div class="text-right">
                         <div class="text-sm text-gray-500">Total</div>
-                        <div class="text-xl font-bold">${cart.total_amount}</div>
+                        <div class="text-xl font-bold">Ksh{cart.total_amount}</div>
                     </div>
                 </div>
 

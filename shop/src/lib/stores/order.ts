@@ -137,11 +137,6 @@ export interface OrderResponse {
     error?: string;
 }
 
-export interface PaymentRequest {
-    payment_method: string;
-    transaction_id?: string;
-}
-
 export interface Receipt {
     id: number;
     customer_id: number;
@@ -194,13 +189,16 @@ export const cartHelpers = {
     // Add individual item to cart
     addItemToCart: async (productId: number, quantity: number = 1): Promise<CartResponse> => {
         try {
-            const url = `${API_BASE_URL}/cart/item/${productId}${quantity > 1 ? `?quantity=${quantity}` : ''}`;
+            const url = `${API_BASE_URL}/cart/items/${productId}`;
             const response = await fetch(url, {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
                     ...authHelpers.getAuthHeader()
-                }
+                },
+                body: JSON.stringify({
+                    quantity
+                })
             });
 
             if (!response.ok) {
@@ -218,7 +216,7 @@ export const cartHelpers = {
     // Add bundle to cart
     addBundleToCart: async (bundleId: number): Promise<CartResponse> => {
         try {
-            const response = await fetch(`${API_BASE_URL}/cart/bundle/${bundleId}`, {
+            const response = await fetch(`${API_BASE_URL}/cart/bundles/${bundleId}`, {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
@@ -310,7 +308,7 @@ export const cartHelpers = {
     // Generate order from cart
     generateOrder: async (): Promise<CartResponse> => {
         try {
-            const response = await fetch(`${API_BASE_URL}/order/generate`, {
+            const response = await fetch(`${API_BASE_URL}/orders`, {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
@@ -335,7 +333,7 @@ export const cartHelpers = {
         try {
             // Note: The backend GetOrder function doesn't use the order_id parameter properly,
             // it just gets the latest pending order for the user
-            const response = await fetch(`${API_BASE_URL}/order/1`, {
+            const response = await fetch(`${API_BASE_URL}/orders`, {
                 method: "GET",
                 headers: {
                     "Content-Type": "application/json",
@@ -357,15 +355,18 @@ export const cartHelpers = {
     },
 
     // Process payment for order
-    payForOrder: async (orderId: number, paymentData: PaymentRequest): Promise<CartResponse> => {
+    payForOrder: async (payment_method: string, transaction_id?: string): Promise<CartResponse> => {
         try {
-            const response = await fetch(`${API_BASE_URL}/order/${orderId}/pay`, {
+            const response = await fetch(`${API_BASE_URL}/orders/pay`, {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
                     ...authHelpers.getAuthHeader()
                 },
-                body: JSON.stringify(paymentData)
+                body: JSON.stringify({
+                    payment_method,
+                    transaction_id
+                })
             });
 
             if (!response.ok) {

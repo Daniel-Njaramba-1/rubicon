@@ -1,0 +1,16 @@
+[INFO] 2025-08-29 08:30:02 [product.go:180] customersvc.(*ProductService).GetBundles - Getting Bundles
+[INFO] 2025-08-29 08:30:14 [product.go:180] customersvc.(*ProductService).GetBundles - Getting Bundles
+[INFO] 2025-08-29 08:30:31 [order.go:54] customerhdl.(*OrderHandler).AddBundleToCart - adding bundle to cart
+[INFO] 2025-08-29 08:30:31 [order.go:333] customersvc.(*OrderService).AddItemToCart - Added new cart item: userID=45, productID=44, quantity=1
+[INFO] 2025-08-29 08:30:31 [order.go:333] customersvc.(*OrderService).AddItemToCart - Added new cart item: userID=45, productID=54, quantity=1
+[INFO] 2025-08-29 08:30:31 [order.go:333] customersvc.(*OrderService).AddItemToCart - Added new cart item: userID=45, productID=39, quantity=1
+[INFO] 2025-08-29 08:31:06 [order.go:1144] customersvc.(*OrderService).Pay - Order 301 completed with bundle priority: Bundle savings: $201.25 (1 bundles), Individual savings: $0.00, Total savings: $201.25
+[INFO] 2025-08-29 08:35:27 [product.go:180] customersvc.(*ProductService).GetBundles - Getting Bundles
+[INFO] 2025-09-04 09:37:43 [product.go:180] customersvc.(*ProductService).GetBundles - Getting Bundles
+[INFO] 2025-09-04 09:38:39 [order.go:333] customersvc.(*OrderService).AddItemToCart - Added new cart item: userID=45, productID=2, quantity=1
+[INFO] 2025-09-04 09:38:44 [product.go:180] customersvc.(*ProductService).GetBundles - Getting Bundles
+[INFO] 2025-09-04 09:38:45 [order.go:54] customerhdl.(*OrderHandler).AddBundleToCart - adding bundle to cart
+[INFO] 2025-09-04 09:38:45 [order.go:333] customersvc.(*OrderService).AddItemToCart - Added new cart item: userID=45, productID=11, quantity=1
+[INFO] 2025-09-04 09:38:45 [order.go:333] customersvc.(*OrderService).AddItemToCart - Added new cart item: userID=45, productID=43, quantity=1
+[INFO] 2025-09-04 09:38:45 [order.go:333] customersvc.(*OrderService).AddItemToCart - Added new cart item: userID=45, productID=45, quantity=1
+[INFO] 2025-09-04 09:40:01 [order.go:1144] customersvc.(*OrderService).Pay - Order 302 completed with bundle priority: Bundle savings: $277.50 (1 bundles), Individual savings: $0.00, Total savings: $277.50

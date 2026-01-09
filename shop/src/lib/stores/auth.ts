@@ -72,7 +72,7 @@ export const PUBLIC_ROUTES = [
 ];
 
 export const PROTECTED_ROUTES = [
-    "/", "/cart", "/order", "/receipts", "/wishlist", "/profile", "/products"
+    "/", "/cart", "/order", "/receipts", "/wishlist", "/profile", "/products", "/bundles"
 ];
 
 if (browser && getCookie("userData")) {

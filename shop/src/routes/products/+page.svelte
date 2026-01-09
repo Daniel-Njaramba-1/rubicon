@@ -1,9 +1,12 @@
 <script lang="ts">
     import { onMount } from "svelte";
+    import { page } from '$app/stores';
     import { goto } from "$app/navigation";
 
-    import * as Card from "$lib/components/ui/card/index";
+    import * as Card from "$lib/components/ui/card/index";    
     import * as Pagination from "$lib/components/ui/pagination/index";
+    import * as Select from "$lib/components/ui/select/index";
+    import { Switch } from "$lib/components/ui/switch/index";
     
     import { Button } from "$lib/components/ui/button/index";
     import { Input } from "$lib/components/ui/input/index";
@@ -14,11 +17,23 @@
     import { productHelpers, productPage, isLoading, error, type ShopProductCard } from "$lib/stores/product";
     import { cartHelpers } from "$lib/stores/order";
 
+    // Base URL for product images
+    const imageBaseUrl = "http://localhost:8080/assets/products/";
+    let imageUrl = $state<string>("");
+
     // Pagination and filtering state
     let currentPage = $state<number>(1);
     let totalCount = $state<number>(0);
     let perPage = $state<number>(12);
     let searchQuery = $state<string>("");
+    let selectedBrandFilter = $state<string>("");
+    let selectedCategoryFilter = $state<string>("");
+    let discountedOnly = $state<boolean>(false);
+    let inBundleOnly = $state<boolean>(false);
+
+    // Search tracking
+    let currentSearchId= $state< number | null> (null);
+    let lastRecordedQuery = "";
 
     // Media query for responsive pagination
     const isDesktop = new MediaQuery("(min-width: 768px)");
@@ -26,22 +41,50 @@
 
     // Debounced search to avoid too many API calls
     let searchTimeout: ReturnType<typeof setTimeout>;
-    
-    $effect(() => {
-        clearTimeout(searchTimeout);
-        searchTimeout = setTimeout(() => {
-            currentPage = 1;
-            fetchProducts();
-        }, 300);
-    })
 
-    onMount(async () => {
-        await fetchProducts();
+    // React to toggle filters
+    $effect(() => {
+        // touch dependencies
+        void discountedOnly;
+        void inBundleOnly;
+        currentPage = 1;
+        fetchProducts();
+    });
+
+    onMount(() => {
+        // Read initial search from URL
+        const initialSearch = $page.url.searchParams.get('q');
+        if (initialSearch) {
+            searchQuery = initialSearch;
+            // If URL had a search, immediately fetch and record it
+            fetchProducts();
+        } else {
+            fetchProducts(); // Fetch all products if no search
+        }
     });
 
     async function fetchProducts() {
+        // If executing with a search query, record it once and keep its id
+        if (searchQuery) {
+            if (searchQuery !== lastRecordedQuery) {
+                const rec = await productHelpers.recordSearchQuery(searchQuery);
+                if (rec.success && rec.search_id) {
+                    currentSearchId = rec.search_id;
+                    lastRecordedQuery = searchQuery;
+                } else {
+                    currentSearchId = null;
+                }
+            }
+        } else {
+            currentSearchId = null;
+            lastRecordedQuery = "";
+        }
         const response = await productHelpers.fetchProductCards(currentPage, perPage, {
-            search: searchQuery || undefined
+            search: searchQuery || undefined,
+            brand: selectedBrandFilter || undefined,
+            category: selectedCategoryFilter || undefined,
+            discounted: discountedOnly || undefined,
+            in_bundle: inBundleOnly || undefined,
         });
         if (response.success && response.data) {
             totalCount = response.data.total || 0;
@@ -56,15 +99,68 @@
         fetchProducts();
     }
 
-    function clearFilters() {
-        searchQuery = "";
+    // Handle filter changes
+    function handleBrandFilterChange(value: string | undefined) {
+        selectedBrandFilter = value || "";
         currentPage = 1;
         fetchProducts();
     }
 
-    function handleViewProduct(product: ShopProductCard) {
-        goto(`/products/${product.product_id}`);
+    function handleCategoryFilterChange(value: string | undefined) {
+        selectedCategoryFilter = value || "";
+        currentPage = 1;
+        fetchProducts();
     }
+
+    function handleSearchClick() {
+        fetchProducts();
+    }
+
+    function clearFilters() {
+        searchQuery = "";
+        selectedBrandFilter = "";
+        selectedCategoryFilter = "";
+        discountedOnly = false;
+        inBundleOnly = false;
+        currentPage = 1;
+        currentSearchId = null;
+        lastRecordedQuery = "";
+        fetchProducts();
+    }
+
+    function handleViewProduct(product: ShopProductCard) {
+        // Build URL with search_id if available
+        let url = `/products/${product.product_id}`;
+        if (currentSearchId) {
+            url += `?search_id=${currentSearchId}`;
+            console.log("Navigating to product with search_id:", currentSearchId);
+        }
+        goto(url);
+    }
+
+    // Derive available brands/categories from current page results
+    type SimpleOption = { name: string };
+    let brands = $derived<SimpleOption[]>(
+        ($productPage?.cards || [])
+            .map((p) => p.brand_name)
+            .filter((v, i, arr) => v && arr.indexOf(v) === i)
+            .sort()
+            .map((name) => ({ name }))
+    );
+    let categories = $derived<SimpleOption[]>(
+        ($productPage?.cards || [])
+            .map((p) => p.category_name)
+            .filter((v, i, arr) => v && arr.indexOf(v) === i)
+            .sort()
+            .map((name) => ({ name }))
+    );
+    // Filter trigger content
+    let brandFilterTriggerContent = $derived(
+        selectedBrandFilter ? brands.find((b) => b.name === selectedBrandFilter)?.name ?? "All Brands" : "All Brands"
+    );
+    let categoryFilterTriggerContent = $derived(
+        selectedCategoryFilter ? categories.find((c) => c.name === selectedCategoryFilter)?.name ?? "All Categories" : "All Categories"
+    );
 
     async function handleAddToCart(e: Event, product: ShopProductCard) {
         e.stopPropagation();
@@ -84,6 +180,16 @@
         } else {
             alert(res.message || "Added to wishlist");
         }
+    }
+
+    function getProductImageUrl(product: ShopProductCard) {
+        // Use product.image_path if available, else fallback to category name
+        if (product.image_url) {
+            return imageBaseUrl + product.image_url;
+        } else if (product.category_name) {
+            return imageBaseUrl + product.category_name.replace(/\s+/g, "_") + ".jpg";
+        }
+        return imageBaseUrl + "default.jpg";
     }
 </script>
 
@@ -107,16 +213,56 @@
             </div>
             
             <div class="flex gap-2">
+                <Select.Root type="single" onValueChange={handleBrandFilterChange}>
+                    <Select.Trigger class="w-[180px]">{brandFilterTriggerContent}</Select.Trigger>
+                    <Select.Content>
+                        <Select.Group>
+                            <Select.Item value="" label="All Brands" />
+                            {#each brands as brand (brand.name)}
+                                <Select.Item value={brand.name} label={brand.name} />
+                            {/each}
+                        </Select.Group>
+                    </Select.Content>
+                </Select.Root>
+                
+                <Select.Root type="single" onValueChange={handleCategoryFilterChange}>
+                    <Select.Trigger class="w-[180px]">{categoryFilterTriggerContent}</Select.Trigger>
+                    <Select.Content>
+                        <Select.Group>
+                            <Select.Item value="" label="All Categories" />
+                            {#each categories as category (category.name)}
+                                <Select.Item value={category.name} label={category.name} />
+                            {/each}
+                        </Select.Group>
+                    </Select.Content>
+                </Select.Root>
+
+                <Button variant="outline" onclick={handleSearchClick}>
+                    Search
+                </Button>
+                
                 <Button variant="outline" onclick={clearFilters}>
                     Clear
                 </Button>
+            </div>
+            <div class="flex items-center gap-4">
+                <label class="flex items-center gap-2 text-sm">
+                    <Switch bind:checked={discountedOnly} />
+                    Discounted
+                </label>
+                <label class="flex items-center gap-2 text-sm">
+                    <Switch bind:checked={inBundleOnly} />
+                    In bundle
+                </label>
             </div>
         </div>
         
         {#if searchQuery}
             <div class="text-sm text-gray-600">
-                Showing {($productPage?.cards?.length ?? 0)} of {totalCount} products
-                {#if searchQuery}for "{searchQuery}"{/if}
+                Showing {($productPage?.cards?.length ?? 0)} of {totalCount} products for "{searchQuery}"
+                {#if currentSearchId}
+                    <span class="text-blue-600 ml-2">(Search ID: {currentSearchId})</span>
+                {/if}
             </div>
         {/if}
     </div>
@@ -149,21 +295,39 @@
                     <Card.Root class="flex flex-col h-full shadow hover:shadow-lg transition cursor-pointer" onclick={() => handleViewProduct(product)}>
                         <div class="relative h-48 w-full overflow-hidden rounded-t-lg bg-gray-100">
                             <img
-                                src={product.image_url}
+                                src={getProductImageUrl(product)}
                                 alt={product.product_name}
-                                class="object-cover w-full h-full"
+                                loading="lazy"
+                                class="w-full h-full object-cover"
                             />
                             {#if !product.is_available}
                                 <span class="absolute top-2 right-2 bg-red-600 text-white text-xs px-2 py-1 rounded">Unavailable</span>
+                            {/if}
+                            {#if product.has_discount && product.discounted_price !== null}
+                                <span class="absolute bottom-2 left-2 bg-green-600 text-white text-xs px-2 py-1 rounded">
+                                    {product.discount_percentage ? `${product.discount_percentage}% OFF` : "Discount"}
+                                </span>
+                            {/if}
+                            {#if product.in_bundle && product.bundle_discount !== null}
+                                <span class="absolute bottom-2 right-2 bg-blue-600 text-white text-xs px-2 py-1 rounded">
+                                    Bundle
+                                </span>
                             {/if}
                         </div>
                         <Card.Content class="flex-1 flex flex-col p-4">
                             <div class="flex-1">
                                 <h3 class="font-semibold text-lg truncate">{product.product_name}</h3>
-                                <div class="text-sm text-gray-500 truncate">{product.brand_name} &bull; {product.category_name}</div>
+                                <div class="text-sm text-gray-500 truncate">{product.brand_name} • {product.category_name}</div>
                             </div>
                             <div class="mt-4 flex items-center justify-between">
-                                <span class="font-bold text-primary">${product.base_price}</span>
+                                <span class="font-bold text-primary">
+                                    {#if product.has_discount && product.discounted_price !== null}
+                                        <span class="line-through text-gray-400 mr-2">Ksh{product.base_price}</span>
+                                        <span>Ksh{product.discounted_price}</span>
+                                    {:else}
+                                        Ksh{product.base_price}
+                                    {/if}
+                                </span>
                                 <span class={product.quantity !== null && product.quantity <= 10 ? 'text-red-600 font-medium text-xs' : 'text-xs'}>
                                     Stock: {product.quantity}
                                 </span>
@@ -187,6 +351,7 @@
                                 variant="default"
                                 size="sm"
                                 onclick={(e) => handleAddToCart(e, product)}
+                                disabled={!product.is_available || product.quantity === 0}
                             >
                                 Add to cart
                             </Button>

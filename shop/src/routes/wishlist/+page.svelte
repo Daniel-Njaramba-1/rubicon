@@ -79,7 +79,7 @@
                                 <div class="text-sm text-gray-500 truncate">{product.brand_name} • {product.category_name}</div>
                             </div>
                             <div class="mt-4 flex items-center justify-between">
-                                <span class="font-bold text-primary">${product.base_price}</span>
+                                <span class="font-bold text-primary">Ksh{product.base_price}</span>
                                 <span class="text-xs">Stock: {product.quantity}</span>
                             </div>
                         </Card.Content>

@@ -15,9 +15,9 @@
     import { Textarea } from "$lib/components/ui/textarea/index";
     import { Switch } from "$lib/components/ui/switch/index";
 
-    import { Search, Plus, Upload, Edit, Package, DollarSign, MessageSquare, TrendingUp, SquareArrowLeft, Star } from "lucide-svelte";
+    import { Search, Plus, Upload, Edit, Package, DollarSign, MessageSquare, TrendingUp, SquareArrowLeft, Star, ExternalLink, Eye } from "lucide-svelte";
 
-    import { productCards, selectedProduct, isLoading, error, productHelpers, priceRecommendations, type CreateProductRequest, type ProductCard, type ProductDetail } from "$lib/stores/product";
+    import { productCards, selectedProduct, isLoading, error, productHelpers, priceRecommendations, type CreateProductRequest, type ProductCard, type ProductDetail, type PriceRecommendation, type SERPResult } from "$lib/stores/product";
     import { brands, brandHelpers, type Brand } from "$lib/stores/brand";
     import { categories, categoryHelpers, type Category } from "$lib/stores/category";
 
@@ -52,6 +52,10 @@
     let editImageOpen = $state<boolean>(false);
     let restockOpen = $state<boolean>(false);
     let pricingOpen = $state<boolean>(false);
+    let serpResultsOpen = $state<boolean>(false);
+
+    // SERP Results state
+    let selectedPriceRecommendation = $state<PriceRecommendation | null>(null);
 
     // Pricing state
     let newBasePrice = $state<number>(0);
@@ -59,19 +63,6 @@
     let newMinPrice = $state<number>(0);
     let newMaxPrice = $state<number>(0);
     let isUpdatingPricing = $state<boolean>(false);
-
-    // Mock data for reviews and sales (replace with actual API calls)
-    let reviews = $state([
-        { id: 1, customer_username: "john_doe", rating: 5, comment: "Excellent product! Highly recommended.", created_at: "2024-01-15T10:30:00Z" },
-        { id: 2, customer_username: "jane_smith", rating: 4, comment: "Good quality, fast delivery.", created_at: "2024-01-20T14:15:00Z" },
-        { id: 3, customer_username: "mike_wilson", rating: 5, comment: "Perfect! Exactly what I was looking for.", created_at: "2024-01-25T09:45:00Z" }
-    ]);
-
-    let sales = $state([
-        { id: 1, customer_username: "alice_brown", sale_price: 29.99, quantity: 2, created_at: "2024-01-30T11:20:00Z" },
-        { id: 2, customer_username: "bob_jones", sale_price: 29.99, quantity: 1, created_at: "2024-01-28T16:30:00Z" },
-        { id: 3, customer_username: "carol_davis", sale_price: 27.99, quantity: 3, created_at: "2024-01-26T13:10:00Z" }
-    ]);
 
     onMount(async () => {
         // Fetch product details
@@ -118,6 +109,11 @@
 
     function handlePricingDialog() {
         pricingOpen = true;
+    }
+
+    function handleViewSerpResults(priceRecommendation: PriceRecommendation) {
+        selectedPriceRecommendation = priceRecommendation;
+        serpResultsOpen = true;
     }
 
     async function handleSaveBasicInfo(event: Event) {
@@ -258,8 +254,26 @@
         return new Date(dateString).toLocaleDateString();
     }
 
+    function formatDateTime(dateString: string): string {
+        return new Date(dateString).toLocaleString();
+    }
+
     function renderStars(rating: number): string {
         return '★'.repeat(rating) + '☆'.repeat(5 - rating);
+    }
+
+    function getConfidenceColor(confidence: number | null | undefined): string {
+        if (!confidence) return 'text-gray-500';
+        if (confidence >= 0.8) return 'text-green-600';
+        if (confidence >= 0.6) return 'text-yellow-600';
+        return 'text-red-600';
+    }
+
+    function getConfidenceLabel(confidence: number | null | undefined): string {
+        if (!confidence) return 'Unknown';
+        if (confidence >= 0.8) return 'High';
+        if (confidence >= 0.6) return 'Medium';
+        return 'Low';
     }
 </script>
 
@@ -306,8 +320,6 @@
             <Tabs.Trigger value="overview">Overview</Tabs.Trigger>
             <Tabs.Trigger value="details">Details</Tabs.Trigger>
             <Tabs.Trigger value="pricing">Pricing</Tabs.Trigger>
-            <Tabs.Trigger value="reviews">Reviews</Tabs.Trigger>
-            <Tabs.Trigger value="sales">Sales</Tabs.Trigger>
         </Tabs.List>
 
         <Tabs.Content value="overview" class="mt-6">
@@ -427,16 +439,32 @@
                                     <Table.Head>Min Price</Table.Head>
                                     <Table.Head>Max Price</Table.Head>
                                     <Table.Head>SERP Results</Table.Head>
+                                    <Table.Head>Actions</Table.Head>
                                 </Table.Row>
                             </Table.Header>
                             <Table.Body>
                                 {#each $priceRecommendations as rec}
-                                    <Table.Row>
+                                    <Table.Row class="cursor-pointer hover:bg-muted/50">
                                         <Table.Cell>{formatDate(rec.created_at)}</Table.Cell>
                                         <Table.Cell>${rec.median_price || 'N/A'}</Table.Cell>
                                         <Table.Cell>${rec.min_price || 'N/A'}</Table.Cell>
                                         <Table.Cell>${rec.max_price || 'N/A'}</Table.Cell>
-                                        <Table.Cell>{rec.serp_results?.length || 0} results</Table.Cell>
+                                        <Table.Cell>
+                                            <span class="inline-flex items-center px-2 py-1 rounded-full text-xs bg-blue-100 text-blue-800">
+                                                {rec.serp_results?.length || 0} results
+                                            </span>
+                                        </Table.Cell>
+                                        <Table.Cell>
+                                            <Button 
+                                                variant="ghost" 
+                                                size="sm" 
+                                                onclick={() => handleViewSerpResults(rec)}
+                                                disabled={!rec.serp_results || rec.serp_results.length === 0}
+                                            >
+                                                <Eye class="h-4 w-4 mr-1" />
+                                                View Details
+                                            </Button>
+                                        </Table.Cell>
                                     </Table.Row>
                                 {/each}
                             </Table.Body>
@@ -447,83 +475,6 @@
                             <Button class="mt-4" onclick={() => productHelpers.scrapeSERP(productId)}>
                                 Generate Recommendations
                             </Button>
-                        </div>
-                    {/if}
-                </Card.Content>
-            </Card.Root>
-        </Tabs.Content>
-
-        <Tabs.Content value="reviews" class="mt-6">
-            <div class="space-y-4">
-                <div class="flex justify-between items-center">
-                    <h3 class="text-lg font-semibold">Customer Reviews</h3>
-                    <p class="text-sm text-muted-foreground">{reviews.length} reviews</p>
-                </div>
-                
-                {#if reviews.length > 0}
-                    <div class="grid gap-4">
-                        {#each reviews as review}
-                            <Card.Root>
-                                <Card.Content class="p-4">
-                                    <div class="flex justify-between items-start">
-                                        <div>
-                                            <div class="flex items-center gap-2 mb-2">
-                                                <p class="font-medium">{review.customer_username}</p>
-                                                <span class="text-yellow-500">{renderStars(review.rating)}</span>
-                                            </div>
-                                            <p class="text-sm text-muted-foreground mb-2">{review.comment}</p>
-                                            <p class="text-xs text-muted-foreground">{formatDate(review.created_at)}</p>
-                                        </div>
-                                    </div>
-                                </Card.Content>
-                            </Card.Root>
-                        {/each}
-                    </div>
-                {:else}
-                    <Card.Root>
-                        <Card.Content class="p-8 text-center">
-                            <MessageSquare class="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-                            <p class="text-muted-foreground">No reviews yet</p>
-                        </Card.Content>
-                    </Card.Root>
-                {/if}
-            </div>
-        </Tabs.Content>
-
-        <Tabs.Content value="sales" class="mt-6">
-            <Card.Root>
-                <Card.Header>
-                    <Card.Title>Sales History</Card.Title>
-                    <Card.Description>Recent sales transactions for this product</Card.Description>
-                </Card.Header>
-                <Card.Content>
-                    {#if sales.length > 0}
-                        <Table.Root>
-                            <Table.Header>
-                                <Table.Row>
-                                    <Table.Head>Date</Table.Head>
-                                    <Table.Head>Customer</Table.Head>
-                                    <Table.Head>Quantity</Table.Head>
-                                    <Table.Head>Price</Table.Head>
-                                    <Table.Head>Total</Table.Head>
-                                </Table.Row>
-                            </Table.Header>
-                            <Table.Body>
-                                {#each sales as sale}
-                                    <Table.Row>
-                                        <Table.Cell>{formatDate(sale.created_at)}</Table.Cell>
-                                        <Table.Cell>{sale.customer_username}</Table.Cell>
-                                        <Table.Cell>{sale.quantity}</Table.Cell>
-                                        <Table.Cell>${sale.sale_price}</Table.Cell>
-                                        <Table.Cell>${(sale.sale_price * sale.quantity).toFixed(2)}</Table.Cell>
-                                    </Table.Row>
-                                {/each}
-                            </Table.Body>
-                        </Table.Root>
-                    {:else}
-                        <div class="text-center py-8">
-                            <TrendingUp class="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-                            <p class="text-muted-foreground">No sales data available</p>
                         </div>
                     {/if}
                 </Card.Content>
@@ -762,5 +713,71 @@
                 </Button>
             </Dialog.Footer>
         </form>
+    </Dialog.Content>
+</Dialog.Root>
+
+<Dialog.Root bind:open={serpResultsOpen}>
+    <Dialog.Content class="max-w-[95vw] w-full">
+        <Dialog.Header>
+            <Dialog.Title>SERP Results for Price Recommendation</Dialog.Title>
+            <Dialog.Description>
+                Details of search engine results used for the selected price recommendation
+            </Dialog.Description>
+        </Dialog.Header>
+        {#if selectedPriceRecommendation?.serp_results && selectedPriceRecommendation.serp_results.length > 0}
+            <div class="w-full overflow-x-auto">
+                <Table.Root class="w-full min-w-full">
+                    <Table.Header>
+                        <Table.Row>
+                            <Table.Head class="whitespace-nowrap">Title</Table.Head>
+                            <Table.Head class="whitespace-nowrap">Snippet</Table.Head>
+                            <Table.Head class="whitespace-nowrap">Link</Table.Head>
+                            <Table.Head class="whitespace-nowrap">Source</Table.Head>
+                            <Table.Head class="whitespace-nowrap">Extracted Price</Table.Head>
+                            <Table.Head class="whitespace-nowrap">Price Confidence</Table.Head>
+                            <Table.Head class="whitespace-nowrap">Search Query</Table.Head>
+                            <Table.Head class="whitespace-nowrap">Scraped At</Table.Head>
+                        </Table.Row>
+                    </Table.Header>
+                    <Table.Body>
+                        {#each selectedPriceRecommendation.serp_results as result}
+                            <Table.Row>
+                                <Table.Cell class="max-w-xs truncate" title={result.title ?? 'N/A'}>
+                                    {result.title ?? 'N/A'}
+                                </Table.Cell>
+                                <Table.Cell class="max-w-sm truncate" title={result.snippet ?? 'N/A'}>
+                                    {result.snippet ?? 'N/A'}
+                                </Table.Cell>
+                                <Table.Cell class="max-w-xs">
+                                    {#if result.link}
+                                        <a href={result.link} target="_blank" rel="noopener noreferrer" 
+                                           class="text-blue-600 hover:underline truncate block" 
+                                           title={result.link}>
+                                            {result.link}
+                                        </a>
+                                    {:else}
+                                        N/A
+                                    {/if}
+                                </Table.Cell>
+                                <Table.Cell class="whitespace-nowrap">{result.source ?? 'N/A'}</Table.Cell>
+                                <Table.Cell class="whitespace-nowrap">${result.extracted_price ?? 'N/A'}</Table.Cell>
+                                <Table.Cell class="whitespace-nowrap">{result.price_confidence ? `${(result.price_confidence * 100).toFixed(1)}%` : 'N/A'}</Table.Cell>
+                                <Table.Cell class="max-w-xs truncate" title={result.search_query ?? 'N/A'}>
+                                    {result.search_query ?? 'N/A'}
+                                </Table.Cell>
+                                <Table.Cell class="whitespace-nowrap">{formatDate(result.scraped_at)}</Table.Cell>
+                            </Table.Row>
+                        {/each}
+                    </Table.Body>
+                </Table.Root>
+            </div>
+        {:else}
+            <div class="text-center py-4">
+                <p class="text-muted-foreground">No SERP results available for this recommendation</p>
+            </div>
+        {/if}
+        <Dialog.Footer>
+            <Button variant="outline" onclick={() => serpResultsOpen = false}>Close</Button>
+        </Dialog.Footer>
     </Dialog.Content>
 </Dialog.Root>

@@ -92,6 +92,7 @@ type SERPResult struct {
 	Link                 *string    `json:"link" db:"link"`
 	Source               *string    `json:"source" db:"source"`
 	ExtractedPrice       *float64   `json:"extracted_price" db:"extracted_price"`
+	PriceConfidence      *float64   `json:"price_confidence" db:"price_confidence"`
 	SearchQuery          *string    `json:"search_query" db:"search_query"`
 	ScrapedAt            time.Time  `json:"scraped_at" db:"scraped_at"`
 }
@@ -102,6 +103,11 @@ type PriceRecommendationDetail struct {
 	MedianPrice *float64   `json:"median_price" db:"median_price"`
 	MinPrice    *float64   `json:"min_price" db:"min_price"`
 	MaxPrice    *float64   `json:"max_price" db:"max_price"`
+	WeightedAverage *float64`json:"weighted_average" db:"weighted_average"`
+	PriceCount     *int   `json:"price_count" db:"price_count"`
+	AverageConfidence *float64 `json:"average_confidence" db:"average_confidence"`
+	HighConfidenceCount *float64  `json:"high_confidence_count" db:"high_confidence_count"`
+	CalculationMethod *string `json:"calculation_method" db:"calculation_method"` 
 	CreatedAt   time.Time  `json:"created_at" db:"created_at"`
 	SERPResults []SERPResult `json:"serp_results,omitempty"`
 }
@@ -164,18 +170,24 @@ type ShopProductCard struct {
 	IsAvailable     	bool      	`json:"is_available" db:"is_available"`
 	AverageRating 		*float64 	`db:"average_rating" json:"average_rating"`
 	HasDiscount			bool 		`db:"has_discount" json:"has_discount"`
-	DiscountType        string      `db:"discount_type" json:"discount_type"`
+	DiscountType        *string      `db:"discount_type" json:"discount_type"`
 	DiscountPercentage	*float64	`db:"discount_percentage" json:"discount_percentage"`
-	DiscountedPrice		*float64	`db:"discounted_price" json:"discount_price"`
+	DiscountedPrice		*float64	`db:"discounted_price" json:"discounted_price"`
+	DiscountExpiry      *time.Time 	`db:"expires_at" json:"expires_at"`
+	InBundle            bool        `db:"in_bundle" json:"in_bundle"`
+	BundleID            *int        `db:"bundle_id" json:"bundle_id"`
+	BundleDiscount      *float64    `db:"bundle_discount" json:"bundle_discount"`
+	DiscountPriority    *int        `db:"discount_priority" json:"discount_priority"`
+	BundlePriority      *int        `db:"bundle_priority" json:"bundle_priority"`
+	SalesVelocity       *float64    `db:"sales_velocity" json:"sales_velocity"`
+	CreatedAt   	time.Time `json:"created_at" db:"created_at"`
 }
 
 type BundleProduct struct {
 	ProductID   int      `db:"product_id" json:"product_id"`
 	ProductName string   `db:"product_name" json:"product_name"`
 	ImageURL    *string  `db:"image_url" json:"image_url"`
-	Quantity    *int     `db:"quantity" json:"quantity"`
-	IsAvailable bool     `db:"is_available" json:"is_available"`
-	BasePrice   *float64 `db:"base_price" json:"base_price"`
+	BasePrice   float64 `db:"base_price" json:"base_price"`
 }
 
 type ShopProductBundle struct {
@@ -184,13 +196,15 @@ type ShopProductBundle struct {
 	DiscountPercentage float64          `json:"discount_percentage"`
 	Products           []BundleProduct  `json:"products"`
 	OriginalTotal      float64          `json:"original_total"`
-	DiscountedTotal    float64          `json:"discounted_total"`
-	SavingsAmount      float64          `json:"savings_amount"`
+	DiscountAmount     float64          `json:"discount_amount"`
+	FinalTotal         float64         `json:"final_total"`
+    IsActive           bool            `json:"is_active"`
+    ExpiresAt          *time.Time      `json:"expires_at,omitempty"`
+    CreatedAt          time.Time       `json:"created_at"`
 }
 
 type ShopProductPage struct {
 	Cards      []*ShopProductCard   `json:"cards"`
-	Bundles    []*ShopProductBundle `json:"bundles"`
 	Page       int                  `json:"page"`
 	PerPage    int                  `json:"per_page"`
 	Total      int                  `json:"total"`
@@ -224,7 +238,6 @@ type ShopProductDetails struct {
 	DiscountReason      *string		`db:"discount_reason" json:"discount_reason"`
 	DiscountExpiresAt   *time.Time	`db:"discount_expires_at" json:"discount_expires_at"`
 	
-	AvailableBundles   	[]ShopProductBundle `json:"available_bundles,omitempty"`
 	Reviews 			[]Review    `json:"reviews"`
 	SearchID   *int                 `json:"search_id,omitempty"` // Add this field
 }

@@ -13,33 +13,40 @@ export interface ShopProductCard {
     is_available: boolean;
     average_rating: number | null;
     has_discount: boolean;
-    discount_type: string;
+    discount_type: string | null;
     discount_percentage: number | null;
-    discount_price: number | null; // Note: backend calls this "discounted_price"
+    discounted_price: number | null;
+    expires_at: string | null;
+    in_bundle: boolean;
+    bundle_id: number | null;
+    bundle_discount: number | null;
+    discount_priority: number | null;
+    bundle_priority: number | null;
+    sales_velocity: number | null;
+    created_at: string;
 }
 
 export interface BundleProduct {
     product_id: number;
     product_name: string;
     image_url: string | null;
-    quantity: number | null;
-    is_available: boolean;
     base_price: number | null;
 }
 
-export interface ShopProductBundle {
+interface ShopProductBundle {
     bundle_id: number;
-    discount_type: string;
-    discount_percentage: number;
     products: BundleProduct[];
+    discount_percentage: number;
     original_total: number;
-    discounted_total: number;
-    savings_amount: number;
+    discount_amount: number;
+    final_total: number;
+    is_active: boolean;
+    expires_at?: string;
+    created_at: string;
 }
 
 export interface ShopProductPage {
     cards: ShopProductCard[];
-    bundles: ShopProductBundle[];
     page: number;
     per_page: number;
     total: number;
@@ -104,6 +111,7 @@ export interface ProductFilters {
 
 // Store state
 export const productPage = writable<ShopProductPage | null>(null);
+// export const bundles = writable<ShopProductBundle[] | null>(null);
 export const productDetails = writable<ShopProductDetails | null>(null);
 export const wishlist = writable<ShopProductPage | null>(null);
 export const searchHistory = writable<CustomerSearchQuery[]>([]);
@@ -153,6 +161,39 @@ export const productHelpers = {
             return { success: true, data };
         } catch (err) {
             const errorMessage = "Failed to fetch products";
+            error.set(errorMessage);
+            return { success: false, error: errorMessage };
+        } finally {
+            isLoading.set(false);
+        }
+    },
+
+    fetchBundles: async (): Promise<{success: boolean; data?: ShopProductBundle[]; error?: string}> => {
+        isLoading.set(true);
+        error.set(null);
+
+        try {
+            const url = `${API_BASE_URL}/bundles`;
+            
+            const response = await fetch(url, {
+                method: "GET",
+                headers: {
+                    "Content-Type": "application/json",
+                    ...authHelpers.getAuthHeader()
+                },
+            });
+
+            if (!response.ok) {
+                const errorData = await response.json();
+                const errorMessage = errorData.error || "Failed to fetch product bundles";
+                error.set(errorMessage);
+                return { success: false, error: errorMessage };
+            }
+
+            const data: ShopProductBundle[] = await response.json();
+            return { success: true, data };
+        } catch (err) {
+            const errorMessage = "Failed to fetch product bundles";
             error.set(errorMessage);
             return { success: false, error: errorMessage };
         } finally {
@@ -343,7 +384,7 @@ export const productHelpers = {
         error.set(null);
         
         try {
-            const response = await fetch(`${API_BASE_URL}/search/record?query=${encodeURIComponent(query)}`, {
+            const response = await fetch(`${API_BASE_URL}/products/record/query?query=${encodeURIComponent(query)}`, {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",

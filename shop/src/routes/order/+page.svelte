@@ -12,7 +12,7 @@
 
     // Payment dialog state
     let isPaymentOpen = false;
-    let paymentMethod: string = "card";
+    let paymentMethod: string = "";
     let transactionId: string = "";
     let paying = false;
 
@@ -33,10 +33,8 @@
     async function handlePay() {
         if (!order) return;
         paying = true;
-        const res = await cartHelpers.payForOrder(order.id, {
-            payment_method: paymentMethod,
-            transaction_id: transactionId || undefined
-        });
+        console.log(paymentMethod, transactionId)
+        const res = await cartHelpers.payForOrder(paymentMethod, transactionId);
         paying = false;
         if (!res.success) {
             alert(res.error || "Payment failed");
@@ -146,9 +144,10 @@
                     <div>
                         <label class="text-sm font-medium" for="payment-method">Payment Method</label>
                         <select id="payment-method" class="mt-1 block w-full border rounded px-3 py-2" bind:value={paymentMethod}>
-                            <option value="card">Card</option>
+                            <option value="credit_card">Credit Card</option>
+                            <option value="paypal">Paypal</option>
                             <option value="bank_transfer">Bank Transfer</option>
-                            <option value="cash_on_delivery">Cash on Delivery</option>
+                            <option value="cash">Cash</option>
                         </select>
                     </div>
                     <div>

@@ -2,13 +2,17 @@ package adminsvc
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"math"
+	"math/rand"
 	"rubicon/models"
+	"rubicon/util/logging"
 	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	_"github.com/lib/pq" // For PostgreSQL arrays
 )
 
 type ProductService struct {
@@ -24,11 +28,13 @@ func NewProductService(db *sqlx.DB) *ProductService {
 // =============================================================================
 
 func (s *ProductService) GetProductCards(pageID int, perPage int, category string, brand string, search string) (*models.DashboardProductPage, error) {
+	logging.Log.Channel("admin").Info("GetProductCards called: pageID=%d, perPage=%d, category=%s, brand=%s, search=%s", pageID, perPage, category, brand, search)
+
 	offset := (pageID - 1) * perPage
 
 	// Build WHERE clause with filters
-	whereConditions := []string{""}
-	args := []interface{}{}
+	whereConditions := []string{}
+	args := []any{}
 	argIndex := 1
 
 	if category != "" {
@@ -49,7 +55,10 @@ func (s *ProductService) GetProductCards(pageID int, perPage int, category strin
 		argIndex++
 	}
 
-	whereClause := strings.Join(whereConditions, " AND ")
+	whereClause := "1=1"
+	if len(whereConditions) > 0 {
+		whereClause = strings.Join(whereConditions, " AND ")
+	}
 
 	// Get total count
 	countQuery := fmt.Sprintf(`
@@ -63,6 +72,7 @@ func (s *ProductService) GetProductCards(pageID int, perPage int, category strin
 	var total int
 	err := s.db.Get(&total, countQuery, args...)
 	if err != nil {
+		logging.Log.Channel("admin").Error("Failed to get total count: %v", err)
 		return nil, fmt.Errorf("failed to get total count: %w", err)
 	}
 	
@@ -95,6 +105,7 @@ func (s *ProductService) GetProductCards(pageID int, perPage int, category strin
 	var cards []*models.DashboardProductCard
 	err = s.db.Select(&cards, dataQuery, args...)
 	if err != nil {
+		logging.Log.Channel("admin").Error("Failed to get product cards: %v", err)
 		return nil, fmt.Errorf("failed to get product cards: %w", err)
 	}
 
@@ -109,6 +120,8 @@ func (s *ProductService) GetProductCards(pageID int, perPage int, category strin
 		HasNext:    pageID < totalPages,
 		HasPrev:    pageID > 1,
 	}
+
+	logging.Log.Channel("admin").Info("GetProductCards success: pageID=%d, total=%d, totalPages=%d", pageID, total, totalPages)
 
 	return result, nil
 }
@@ -133,7 +146,7 @@ func (s *ProductService) UpdateAllProductMetrics() error {
 			COALESCE(avg(r.rating), 0) as average_rating,
 			COUNT(r.id) as review_count,
 			COALESCE(SUM(s.quantity), 0) as total_sales_count,
-			COALESCE(SUM(s.sale_price * s.quantity), 0) as total_revenue,
+			COALESCE(SUM(s.final_unit_price * s.quantity), 0) as total_revenue,
 			COALESCE(SUM(CASE WHEN s.created_at >= NOW() - INTERVAL '7 days' THEN s.quantity ELSE 0 END), 0) as sales_velocity_7d,
 			COALESCE(SUM(CASE WHEN s.created_at >= NOW() - INTERVAL '30 days' THEN s.quantity ELSE 0 END), 0) as sales_velocity_30d,
 			NULL as category_rank, -- You can update this with a ranking query if needed
@@ -165,6 +178,8 @@ func (s *ProductService) UpdateAllProductMetrics() error {
 
 // GenerateCustomerInterestDiscounts creates discounts for customers based on their interest rankings
 func (s *ProductService) GenerateCustomerInterestDiscounts() error {
+	logging.Log.Channel("admin").Info("GenerateCustomerInterestDiscounts started")
+
 	tx, err := s.db.Beginx()
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
@@ -203,11 +218,20 @@ func (s *ProductService) GenerateCustomerInterestDiscounts() error {
 	var interests []customerInterest
 	err = tx.Select(&interests, query)
 	if err != nil {
+		logging.Log.Channel("admin").Error("Failed to fetch customer interests: %v", err)
 		return fmt.Errorf("failed to get customer interests: %w", err)
 	}
 
+	logging.Log.Channel("admin").Info("Fetched %d customer interest records", len(interests))
+
 	// Generate discounts based on interest tier
 	for _, interest := range interests {
+
+		logging.Log.Channel("admin").Debug(
+			"Processing interest: customerID=%d, productID=%d, tier=%s, score=%.2f",
+			interest.CustomerID, interest.ProductID, interest.Tier, interest.Score,
+		)
+
 		var discountPercentage float64
 		var expiresAt time.Time
 
@@ -237,8 +261,16 @@ func (s *ProductService) GenerateCustomerInterestDiscounts() error {
 			expiresAt,
 		)
 		if err != nil {
+			logging.Log.Channel("admin").Error(
+				"Failed to insert discount: customerID=%d, productID=%d, error=%v",
+				interest.CustomerID, interest.ProductID, err,
+			)
 			return fmt.Errorf("failed to create customer interest discount: %w", err)
 		}
+		logging.Log.Channel("admin").Info(
+			"Created discount: customerID=%d, productID=%d, percentage=%.2f, expiresAt=%v",
+			interest.CustomerID, interest.ProductID, discountPercentage, expiresAt,
+		)
 	}
 
 	return tx.Commit()
@@ -617,6 +649,536 @@ func (s *ProductService) GenerateClearanceDiscounts() error {
 }
 
 // =============================================================================
+// MOCK DISCOUNT GENERATION
+// Lacking good seed data
+// =============================================================================
+
+// MockGenerateCustomerInterestDiscounts creates mock discounts for customers based on simulated interest rankings
+func (s *ProductService) MockGenerateCustomerInterestDiscounts() error {
+	logging.Log.Channel("admin").Info("MockGenerateCustomerInterestDiscounts started")
+
+	tx, err := s.db.Beginx()
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Get valid product and customer IDs from database
+	productIDs, err := s.getValidProductIDs(tx, 100) // Get more than we need
+	if err != nil {
+		return err
+	}
+	if len(productIDs) == 0 {
+		return fmt.Errorf("no products found in database")
+	}
+
+	customerIDs, err := s.getValidCustomerIDs(tx, 100) // Get more than we need
+	if err != nil {
+		return err
+	}
+	if len(customerIDs) == 0 {
+		return fmt.Errorf("no customers found in database")
+	}
+
+	// Simulate 50 customer-product pairs with mock interest data
+	type mockInterest struct {
+		CustomerID int
+		ProductID  int
+		Tier       string
+		Score      float64
+	}
+
+	var mockInterests []mockInterest
+	for i := 0; i < 50; i++ {
+		tier := "medium"
+		if rand.Float64() > 0.7 { // 30% chance for high tier
+			tier = "high"
+		}
+		mockInterests = append(mockInterests, mockInterest{
+			CustomerID: customerIDs[rand.Intn(len(customerIDs))], // Use valid customer ID
+			ProductID:  productIDs[rand.Intn(len(productIDs))],   // Use valid product ID
+			Tier:       tier,
+			Score:      50.0 + rand.Float64()*50, // Score between 50-100
+		})
+	}
+
+	logging.Log.Channel("admin").Info("Generated %d mock customer interest records", len(mockInterests))
+
+	// Generate discounts based on mock interest tier
+	for _, interest := range mockInterests {
+		logging.Log.Channel("admin").Debug(
+			"Processing mock interest: customerID=%d, productID=%d, tier=%s, score=%.2f",
+			interest.CustomerID, interest.ProductID, interest.Tier, interest.Score,
+		)
+
+		var discountPercentage float64
+		var expiresAt time.Time
+
+		switch interest.Tier {
+		case "high":
+			discountPercentage = 15.0 + (interest.Score/100)*5 // 15-20% based on score
+			expiresAt = time.Now().AddDate(0, 0, 7)           // 7 days
+		case "medium":
+			discountPercentage = 8.0 + (interest.Score/100)*4 // 8-12% based on score
+			expiresAt = time.Now().AddDate(0, 0, 14)         // 14 days
+		default:
+			continue
+		}
+
+		insertQuery := `
+			INSERT INTO discounts (
+				discount_type, discount_percentage, product_id, customer_id, 
+				is_active, starts_at, expires_at
+			) VALUES ($1, $2, $3, $4, true, CURRENT_TIMESTAMP, $5)
+		`
+
+		_, err = tx.Exec(insertQuery,
+			models.DiscountTypeCustomerRanking,
+			discountPercentage,
+			interest.ProductID,
+			interest.CustomerID,
+			expiresAt,
+		)
+		if err != nil {
+			logging.Log.Channel("admin").Error(
+				"Failed to insert mock discount: customerID=%d, productID=%d, error=%v",
+				interest.CustomerID, interest.ProductID, err,
+			)
+			return fmt.Errorf("failed to create mock customer interest discount: %w", err)
+		}
+		logging.Log.Channel("admin").Info(
+			"Created mock discount: customerID=%d, productID=%d, percentage=%.2f, expiresAt=%v",
+			interest.CustomerID, interest.ProductID, discountPercentage, expiresAt,
+		)
+	}
+
+	return tx.Commit()
+}
+
+// MockGeneratePurchaseFrequencyDiscounts creates mock discounts for frequently purchased products
+func (s *ProductService) MockGeneratePurchaseFrequencyDiscounts() error {
+	logging.Log.Channel("admin").Info("MockGeneratePurchaseFrequencyDiscounts started")
+
+	tx, err := s.db.Beginx()
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Get valid product and customer IDs
+	productIDs, err := s.getValidProductIDs(tx, 50)
+	if err != nil {
+		return err
+	}
+	if len(productIDs) == 0 {
+		return fmt.Errorf("no products found in database")
+	}
+
+	customerIDs, err := s.getValidCustomerIDs(tx, 50)
+	if err != nil {
+		return err
+	}
+	if len(customerIDs) == 0 {
+		return fmt.Errorf("no customers found in database")
+	}
+
+	// Simulate 30 customer-product pairs with mock frequency data
+	type mockFrequency struct {
+		CustomerID   int
+		ProductID    int
+		Score        float64
+		AvgDays      float64
+		PurchaseCount int
+	}
+
+	var mockFrequencies []mockFrequency
+	for i := 0; i < 30; i++ {
+		mockFrequencies = append(mockFrequencies, mockFrequency{
+			CustomerID:    customerIDs[rand.Intn(len(customerIDs))], // Use valid customer ID
+			ProductID:     productIDs[rand.Intn(len(productIDs))],   // Use valid product ID
+			Score:         0.8 + rand.Float64()*0.2, // Score between 0.8-1.0
+			AvgDays:       20 + rand.Float64()*70,   // Days between 20-90
+			PurchaseCount: 3 + rand.Intn(8),         // 3-10 purchases
+		})
+	}
+
+	logging.Log.Channel("admin").Info("Generated %d mock purchase frequency records", len(mockFrequencies))
+
+	// Generate discounts based on mock frequency
+	for _, freq := range mockFrequencies {
+		discountPercentage := 5.0
+		if freq.AvgDays <= 30 {
+			discountPercentage = 12.0 // Monthly repurchase
+		} else if freq.AvgDays <= 60 {
+			discountPercentage = 8.0 // Bi-monthly
+		} else if freq.AvgDays <= 90 {
+			discountPercentage = 6.0 // Quarterly
+		}
+
+		// Bonus for high purchase count
+		if freq.PurchaseCount >= 10 {
+			discountPercentage += 3.0
+		} else if freq.PurchaseCount >= 5 {
+			discountPercentage += 1.0
+		}
+
+		expiresAt := time.Now().AddDate(0, 0, 30) // 30 days to use
+
+		insertQuery := `
+			INSERT INTO discounts (
+				discount_type, discount_percentage, product_id, customer_id, 
+				is_active, starts_at, expires_at
+			) VALUES ($1, $2, $3, $4, true, CURRENT_TIMESTAMP, $5)
+		`
+
+		_, err = tx.Exec(insertQuery,
+			models.DiscountTypePurchaseFrequency,
+			discountPercentage,
+			freq.ProductID,
+			freq.CustomerID,
+			expiresAt,
+		)
+		if err != nil {
+			logging.Log.Channel("admin").Error(
+				"Failed to insert mock discount: customerID=%d, productID=%d, error=%v",
+				freq.CustomerID, freq.ProductID, err,
+			)
+			return fmt.Errorf("failed to create mock purchase frequency discount: %w", err)
+		}
+	}
+
+	return tx.Commit()
+}
+
+// MockGenerateBundleDiscounts creates mock product bundles and associated discounts
+func (s *ProductService) MockGenerateBundleDiscounts() error {
+	logging.Log.Channel("admin").Info("MockGenerateBundleDiscounts started")
+
+	tx, err := s.db.Beginx()
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Get valid product IDs
+	productIDs, err := s.getValidProductIDs(tx, 100)
+	if err != nil {
+		return err
+	}
+	if len(productIDs) < 3 {
+		return fmt.Errorf("need at least 3 products in database for bundles")
+	}
+
+	// Simulate 20 product bundle rules
+	type mockAffinityRule struct {
+		ID         int
+		ProductIDs []int
+		Support    float64
+		Confidence float64
+		Lift       float64
+	}
+
+	var mockRules []mockAffinityRule
+	for i := 0; i < 20; i++ {
+		// Generate 2-3 product IDs per bundle using valid IDs
+		numProducts := 2 + rand.Intn(2)
+		ruleProductIDs := make([]int, numProducts)
+
+		// Ensure unique product IDs in bundle
+		usedIndices := make(map[int]bool)
+		for j := 0; j < numProducts; j++ {
+			var idx int
+			for {
+				idx = rand.Intn(len(productIDs))
+				if !usedIndices[idx] {
+					break
+				}
+			}
+			usedIndices[idx] = true
+			ruleProductIDs[j] = productIDs[idx]
+		}
+
+		mockRules = append(mockRules, mockAffinityRule{
+			ID:         i + 1,
+			ProductIDs: ruleProductIDs,
+			Support:    0.05 + rand.Float64()*0.15, // 5-20% support
+			Confidence: 0.6 + rand.Float64()*0.3,   // 60-90% confidence
+			Lift:       1.0 + rand.Float64()*2,     // 1.0-3.0 lift
+		})
+	}
+
+	for _, rule := range mockRules {
+		discountPercentage := 5.0 // Base discount
+		discountPercentage += (rule.Lift - 1.0) * 10
+		discountPercentage += rule.Confidence * 15
+		if discountPercentage > 25.0 {
+			discountPercentage = 25.0
+		}
+
+		expiresAt := time.Now().AddDate(0, 1, 0) // 1 month validity
+
+		// Convert product IDs to JSONB
+		productIDsJSON, err := json.Marshal(rule.ProductIDs)
+		if err != nil {
+			logging.Log.Channel("admin").Error("Failed to marshal product IDs: %v", err)
+			return fmt.Errorf("failed to marshal product IDs: %w", err)
+		}
+
+		bundleQuery := `
+			INSERT INTO product_bundles (
+				product_ids, affinity_rule_id, discount_percentage, 
+				is_active, expires_at
+			) VALUES ($1, $2, $3, true, $4)
+			RETURNING id
+		`
+
+		var bundleID int
+		err = tx.QueryRowx(bundleQuery,
+			productIDsJSON,
+			rule.ID,
+			discountPercentage,
+			expiresAt,
+		).Scan(&bundleID)
+		if err != nil {
+			logging.Log.Channel("admin").Error("Failed to create mock bundle: %v", err)
+			return fmt.Errorf("failed to create mock product bundle: %w", err)
+		}
+
+		discountQuery := `
+			INSERT INTO discounts (
+				discount_type, discount_percentage, bundle_id, product_ids,
+				is_active, starts_at, expires_at
+			) VALUES ($1, $2, $3, $4, true, CURRENT_TIMESTAMP, $5)
+		`
+
+		_, err = tx.Exec(discountQuery,
+			models.DiscountTypeBasketAffinity,
+			discountPercentage,
+			bundleID,
+			productIDsJSON,
+			expiresAt,
+		)
+		if err != nil {
+			logging.Log.Channel("admin").Error("Failed to create mock bundle discount: %v", err)
+			return fmt.Errorf("failed to create mock bundle discount: %w", err)
+		}
+	}
+
+	return tx.Commit()
+}
+
+// MockGenerateFastVelocityDiscounts creates mock discounts for products predicted to sell well
+func (s *ProductService) MockGenerateFastVelocityDiscounts() error {
+	logging.Log.Channel("admin").Info("MockGenerateFastVelocityDiscounts started")
+
+	tx, err := s.db.Beginx()
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Get valid product IDs
+	productIDs, err := s.getValidProductIDs(tx, 20)
+	if err != nil {
+		return err
+	}
+	if len(productIDs) == 0 {
+		return fmt.Errorf("no products found in database")
+	}
+
+	// Simulate 15 products with high predicted velocity
+	type mockVelocity struct {
+		ProductID        int
+		PredictedVelocity float64
+		CurrentVelocity  float64
+		Stock            int
+	}
+
+	numVelocities := 15
+	if len(productIDs) < numVelocities {
+		numVelocities = len(productIDs)
+	}
+
+	var mockVelocities []mockVelocity
+	for i := 0; i < numVelocities; i++ {
+		currentVel := 10.0 + rand.Float64()*20 // 10-30 units
+		mockVelocities = append(mockVelocities, mockVelocity{
+			ProductID:        productIDs[i], // Use valid product ID
+			PredictedVelocity: currentVel * (1.5 + rand.Float64()*0.5), // 50-100% increase
+			CurrentVelocity:  currentVel,
+			Stock:            20 + rand.Intn(80), // 20-100 units
+		})
+	}
+
+	for _, vel := range mockVelocities {
+		velocityRatio := vel.PredictedVelocity / math.Max(vel.CurrentVelocity, 1)
+		discountPercentage := 3.0 + (velocityRatio-1.0)*8
+		if discountPercentage > 15.0 {
+			discountPercentage = 15.0
+		}
+
+		expiresAt := time.Now().AddDate(0, 0, 14) // 2 weeks
+
+		insertQuery := `
+			INSERT INTO discounts (
+				discount_type, discount_percentage, product_id, 
+				is_active, starts_at, expires_at
+			) VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP, $4)
+		`
+
+		_, err = tx.Exec(insertQuery,
+			models.DiscountTypeFastVelocity,
+			discountPercentage,
+			vel.ProductID,
+			expiresAt,
+		)
+		if err != nil {
+			logging.Log.Channel("admin").Error("Failed to create mock velocity discount: %v", err)
+			return fmt.Errorf("failed to create mock fast velocity discount: %w", err)
+		}
+	}
+
+	return tx.Commit()
+}
+
+// MockGenerateClearanceDiscounts creates mock discounts for products predicted to run low on stock
+func (s *ProductService) MockGenerateClearanceDiscounts() error {
+	logging.Log.Channel("admin").Info("MockGenerateClearanceDiscounts started")
+
+	tx, err := s.db.Beginx()
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Get valid product IDs
+	productIDs, err := s.getValidProductIDs(tx, 30)
+	if err != nil {
+		return err
+	}
+	if len(productIDs) == 0 {
+		return fmt.Errorf("no products found in database")
+	}
+
+	// Simulate 25 products with low stock
+	type mockStock struct {
+		ProductID      int
+		CurrentStock   int
+		PredictedStock float64
+		Velocity       float64
+	}
+
+	numStocks := 25
+	if len(productIDs) < numStocks {
+		numStocks = len(productIDs)
+	}
+
+	var mockStocks []mockStock
+	for i := 0; i < numStocks; i++ {
+		currentStock := 5 + rand.Intn(16) // 5-20 units
+		mockStocks = append(mockStocks, mockStock{
+			ProductID:      productIDs[i], // Use valid product ID
+			CurrentStock:   currentStock,
+			PredictedStock: float64(currentStock) * (0.5 + rand.Float64()*0.5), // 50-100% of current
+			Velocity:       2.0 + rand.Float64()*8, // 2-10 units/week
+		})
+	}
+
+	for _, stock := range mockStocks {
+		var discountPercentage float64
+		minStock := math.Min(float64(stock.CurrentStock), stock.PredictedStock)
+
+		if minStock <= 5 {
+			discountPercentage = 30.0
+		} else if minStock <= 10 {
+			discountPercentage = 20.0
+		} else if minStock <= 15 {
+			discountPercentage = 15.0
+		} else {
+			discountPercentage = 10.0
+		}
+
+		if stock.Velocity > 5 {
+			discountPercentage += 5.0
+		}
+
+		if discountPercentage > 40.0 {
+			discountPercentage = 40.0
+		}
+
+		expiresAt := time.Now().AddDate(0, 0, 21) // 3 weeks
+
+		insertQuery := `
+			INSERT INTO discounts (
+				discount_type, discount_percentage, product_id, 
+				is_active, starts_at, expires_at
+			) VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP, $4)
+		`
+
+		_, err = tx.Exec(insertQuery,
+			models.DiscountTypeClearance,
+			discountPercentage,
+			stock.ProductID,
+			expiresAt,
+		)
+		if err != nil {
+			logging.Log.Channel("admin").Error("Failed to create mock clearance discount: %v", err)
+			return fmt.Errorf("failed to create mock clearance discount: %w", err)
+		}
+	}
+
+	return tx.Commit()
+}
+
+// Additional helper function to check if tables exist and have data
+func (s *ProductService) ValidateMockDataRequirements(tx *sqlx.Tx) error {
+	// Check products table
+	var productCount int
+	err := tx.QueryRow("SELECT COUNT(*) FROM products").Scan(&productCount)
+	if err != nil {
+		return fmt.Errorf("failed to count products: %w", err)
+	}
+	if productCount == 0 {
+		return fmt.Errorf("products table is empty - cannot generate mock discounts")
+	}
+
+	// Check customers table
+	var customerCount int
+	err = tx.QueryRow("SELECT COUNT(*) FROM customers").Scan(&customerCount)
+	if err != nil {
+		return fmt.Errorf("failed to count customers: %w", err)
+	}
+	if customerCount == 0 {
+		return fmt.Errorf("customers table is empty - cannot generate mock discounts")
+	}
+
+	logging.Log.Channel("admin").Info("Validation passed: %d products, %d customers", productCount, customerCount)
+	return nil
+}
+
+// Helper function to get valid product IDs from database
+func (s *ProductService) getValidProductIDs(tx *sqlx.Tx, limit int) ([]int, error) {
+	var productIDs []int
+	query := "SELECT id FROM products ORDER BY RANDOM() LIMIT $1"
+	err := tx.Select(&productIDs, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch valid product IDs: %w", err)
+	}
+	return productIDs, nil
+}
+
+// Helper function to get valid customer IDs from database
+func (s *ProductService) getValidCustomerIDs(tx *sqlx.Tx, limit int) ([]int, error) {
+	var customerIDs []int
+	query := "SELECT id FROM customers ORDER BY RANDOM() LIMIT $1"
+	err := tx.Select(&customerIDs, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch valid customer IDs: %w", err)
+	}
+	return customerIDs, nil
+}
+
+// =============================================================================
 // SINGLE PRODUCT
 // Display Product Details, Reviews, 
 // Display Customers ranked in terms of interest and purchase frequency
@@ -870,10 +1432,11 @@ func (s *ProductService) UpdateProductDetails(productID int, updates models.Prod
 
 // python script has crawled serp and can now get price recommendations, might need to get serp data too
 func (s *ProductService) GetPriceRecommendations(productID int) ([]models.PriceRecommendationDetail, error) {
+	logging.Log.Channel("admin").Info("get recommendations called")
 	// Get all price recommendations for the product
 	priceQuery := `
 		SELECT 
-			id, product_id, median_price, min_price, max_price, created_at
+			id, product_id, median_price, min_price, max_price, weighted_average, price_count, average_confidence, high_confidence_count, calculation_method, created_at
 		FROM price_recommendations
 		WHERE product_id = $1
 		ORDER BY created_at DESC
@@ -881,12 +1444,13 @@ func (s *ProductService) GetPriceRecommendations(productID int) ([]models.PriceR
 	var recommendations []models.PriceRecommendationDetail
 	err := s.db.Select(&recommendations, priceQuery, productID)
 	if err != nil {
+		logging.Log.Channel("admin").Error("failed to get price recommendations: %v", err)
 		return nil, fmt.Errorf("failed to get price recommendations: %w", err)
 	}
 
 	serpQuery := `
 		SELECT 
-			id, price_recommendation_id, title, snippet, link, source, extracted_price, search_query, scraped_at
+			id, product_id, price_recommendation_id, title, snippet, link, source, extracted_price, price_confidence, search_query, scraped_at
 		FROM serp_results
 		WHERE price_recommendation_id = $1
 		ORDER BY scraped_at DESC
@@ -896,11 +1460,13 @@ func (s *ProductService) GetPriceRecommendations(productID int) ([]models.PriceR
 		var serpResults []models.SERPResult
 		err := s.db.Select(&serpResults, serpQuery, recommendations[i].ID)
 		if err != nil {
+			logging.Log.Channel("admin").Error("failed to get serp")
 			return nil, fmt.Errorf("failed to get SERP results for recommendation %d: %w", recommendations[i].ID, err)
 		}
 		recommendations[i].SERPResults = serpResults
 	}
 
+	logging.Log.Channel("admin").Info("Recommendations sent: %v", recommendations)
 	return recommendations, nil
 }
 

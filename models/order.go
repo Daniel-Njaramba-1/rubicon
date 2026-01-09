@@ -161,3 +161,20 @@ type Sale struct {
 
 
 
+
+type BundleDiscountInfo struct {
+		BundleID           int     `db:"bundle_id" json:"bundle_id"`
+		ProductCount       int     `db:"product_count" json:"product_count"`
+		OriginalTotal      float64 `db:"original_total" json:"original_total"`
+		DiscountAmount     float64 `db:"discount_amount" json:"discount_amount"`
+		DiscountPercentage float64 `db:"discount_percentage" json:"discount_percentage"`
+		FinalTotal         float64 `db:"final_total" json:"final_total"`
+	}
+
+	type IndividualDiscountInfo struct {
+		ProductID       int     `db:"product_id" json:"product_id"`
+		ProductName     string  `db:"product_name" json:"product_name"`
+		OriginalPrice   float64 `db:"original_price" json:"original_price"`
+		DiscountAmount  float64 `db:"discount_amount" json:"discount_amount"`
+		FinalPrice      float64 `db:"final_price" json:"final_price"`
+	}

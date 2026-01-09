@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"math"
 	"rubicon/models"
+	"rubicon/util/logging"
 	"strings"
 
 	"github.com/jmoiron/sqlx"
-	"github.com/lib/pq"
+	_ "github.com/lib/pq"
 )
 
 type ProductService struct {
@@ -37,32 +38,23 @@ func (s *ProductService) GetProductCards(customerID int, pageID int, perPage int
 	}
 
 	// Build WHERE clause with filters
-	whereConditions := []string{"where p.is_available = TRUE"}
-	args := []interface{}{}
-	argIndex := 1
-
+	whereConditions := []string{"p.is_available = TRUE"}
+	filterArgs := []any{} // Separate filter args from customer ID
+	
 	if category != "" {
-		whereConditions = append(whereConditions, fmt.Sprintf("c.name ILIKE $%d", argIndex))
-		args = append(args, "%"+category+"%")
-		argIndex++
+		whereConditions = append(whereConditions, fmt.Sprintf("c.name ILIKE $%d", len(filterArgs)+2)) // +2 because $1 is customerID
+		filterArgs = append(filterArgs, "%"+category+"%")
 	}
 
 	if brand != "" {
-		whereConditions = append(whereConditions, fmt.Sprintf("b.name ILIKE $%d", argIndex))
-		args = append(args, "%"+brand+"%")
-		argIndex++
+		whereConditions = append(whereConditions, fmt.Sprintf("b.name ILIKE $%d", len(filterArgs)+2))
+		filterArgs = append(filterArgs, "%"+brand+"%")
 	}
 
 	if search != "" {
-		whereConditions = append(whereConditions, fmt.Sprintf("p.name ILIKE $%d", argIndex))
-		args = append(args, "%"+search+"%")
-		argIndex++
+		whereConditions = append(whereConditions, fmt.Sprintf("p.name ILIKE $%d", len(filterArgs)+2))
+		filterArgs = append(filterArgs, "%"+search+"%")
 	}
-
-	// Add customer ID as the first parameter for discount filtering
-	customerIDArg := customerID
-	countArgs := append([]interface{}{customerIDArg}, args...)
-	dataArgs := append([]interface{}{customerID}, args...)
 
 	if discounted {
 		whereConditions = append(whereConditions, "best_discount.id IS NOT NULL")
@@ -79,7 +71,9 @@ func (s *ProductService) GetProductCards(customerID int, pageID int, perPage int
 		FROM products p
 		LEFT JOIN categories c ON p.category_id = c.id
 		LEFT JOIN brands b ON p.brand_id = b.id
-		LEFT JOIN product_images pi ON p.id = pi.product_id
+		LEFT JOIN product_images pi ON p.id = pi.product_id AND pi.id = (
+			SELECT MIN(pi2.id) FROM product_images pi2 WHERE pi2.product_id = p.id
+		) -- Get first image only to avoid duplicates
 		LEFT JOIN product_pricing pp ON p.id = pp.product_id
 		LEFT JOIN stocks s ON p.id = s.product_id
 		LEFT JOIN product_metrics pm ON p.id = pm.product_id
@@ -107,6 +101,9 @@ func (s *ProductService) GetProductCards(customerID int, pageID int, perPage int
 		) bundle_info ON TRUE
 	`
 
+	countArgs := append([]any{customerID}, filterArgs...)
+	dataArgs := append([]any{customerID}, filterArgs...)
+
 	// Get total count
 	countQuery := fmt.Sprintf("SELECT COUNT(DISTINCT p.id) %s WHERE %s", baseQuery, whereClause)
 	var total int
@@ -114,10 +111,13 @@ func (s *ProductService) GetProductCards(customerID int, pageID int, perPage int
 	if err != nil {
 		return nil, fmt.Errorf("failed to get total count: %w", err)
 	}
+
+	limitOffset := fmt.Sprintf("LIMIT $%d OFFSET $%d", len(dataArgs)+1, len(dataArgs)+2)
+	dataArgs = append(dataArgs, perPage, offset)
 	
 	// Get paginated product data
 	dataQuery := fmt.Sprintf(`
-		SELECT 
+		SELECT DISTINCT
 			p.id as product_id,
 			p.name as product_name,
 			c.name as category_name,
@@ -126,130 +126,44 @@ func (s *ProductService) GetProductCards(customerID int, pageID int, perPage int
 			pp.base_price,
 			s.quantity,
 			p.is_available,
-			pm.average_rating,
+			COALESCE(pm.average_rating, 0) as average_rating,
 			CASE WHEN best_discount.id IS NOT NULL THEN TRUE ELSE FALSE END as has_discount,
 			best_discount.discount_type,
 			best_discount.discount_percentage,
+			best_discount.expires_at,
 			CASE 
 				WHEN best_discount.discount_percentage IS NOT NULL AND pp.base_price IS NOT NULL 
 				THEN pp.base_price * (1 - best_discount.discount_percentage / 100.0)
 				ELSE pp.base_price
-			END as discounted_price
+			END as discounted_price,
+			CASE WHEN bundle_info.bundle_id IS NOT NULL THEN TRUE ELSE FALSE END as in_bundle,
+			bundle_info.bundle_id,
+			bundle_info.bundle_discount,
+			-- Add ORDER BY expressions to SELECT list
+			CASE WHEN best_discount.id IS NOT NULL THEN 0 ELSE 1 END as discount_priority,
+			CASE WHEN bundle_info.bundle_id IS NOT NULL THEN 0 ELSE 1 END as bundle_priority,
+			COALESCE(pm.sales_velocity_30d, 0) as sales_velocity,
+			p.created_at
 		%s
 		WHERE %s
 		ORDER BY 
-			CASE WHEN best_discount.id IS NOT NULL THEN 0 ELSE 1 END,  -- Prioritize discounted items
-			CASE WHEN bundle_info.bundle_id IS NOT NULL THEN 0 ELSE 1 END, -- Then bundle items
-			pm.sales_velocity_30d DESC NULLS LAST,                    -- Then by sales velocity
-			p.created_at DESC
-		LIMIT $%d OFFSET $%d
-	`, baseQuery, whereClause, argIndex, argIndex+1)
-
-	dataArgs = append(dataArgs, perPage, offset)
+			discount_priority,      -- Prioritize discounted items
+			bundle_priority,        -- Then bundle items  
+			sales_velocity DESC,    -- Then by sales velocity
+			created_at DESC
+		%s
+	`, baseQuery, whereClause, limitOffset)
 
 	var cards []*models.ShopProductCard
 	err = s.db.Select(&cards, dataQuery, dataArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get product cards: %w", err)
 	}
-
-	// Get active bundles 
-	var bundles []*models.ShopProductBundle
-
-	bundleQuery := `
-		SELECT DISTINCT
-			pb.id as bundle_id,
-			pb.discount_percentage,
-			'BASKET_AFFINITY' as discount_type
-		FROM product_bundles pb
-		WHERE pb.is_active = TRUE
-			AND (pb.expires_at IS NULL OR pb.expires_at > NOW())
-		ORDER BY pb.discount_percentage DESC
-	`
-
-	type BundleInfo struct {
-		BundleID           int     `db:"bundle_id"`
-		DiscountPercentage float64 `db:"discount_percentage"`
-		DiscountType       string  `db:"discount_type"`
-	}
-
-	var bundleInfos []BundleInfo
-	err = s.db.Select(&bundleInfos, bundleQuery)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get bundle info: %w", err)
-	}
-
-	// For each bundle, get the products
-	for _, bundleInfo := range bundleInfos {
-		// Get product IDs from the bundle
-		var productIDsJSON string
-		err = s.db.Get(&productIDsJSON, "SELECT product_ids FROM product_bundles WHERE id = $1", bundleInfo.BundleID)
-		if err != nil {
-			continue // Skip this bundle if we can't get product IDs
-		}
-		
-		var productIDs []int
-		err = json.Unmarshal([]byte(productIDsJSON), &productIDs)
-		if err != nil {
-			continue // Skip this bundle if JSON is malformed
-		}
-		
-		if len(productIDs) == 0 {
-			continue // Skip empty bundles
-		}
-		
-		// Get products for this bundle
-		productQuery := `
-			SELECT 
-				p.id as product_id,
-				p.name as product_name,
-				pi.image_url,
-				s.quantity,
-				p.is_available,
-				pp.base_price
-			FROM products p
-			LEFT JOIN product_images pi ON p.id = pi.product_id
-			LEFT JOIN stocks s ON p.id = s.product_id
-			LEFT JOIN product_pricing pp ON p.id = pp.product_id
-			WHERE p.id = ANY($1)
-				AND p.is_available = TRUE
-		`
-		
-		var bundleProducts []models.BundleProduct
-		err = s.db.Select(&bundleProducts, productQuery, pq.Array(productIDs))
-		if err != nil {
-			continue // Skip this bundle if we can't get products
-		}
-		
-		// Calculate totals
-		var originalTotal float64
-		for _, product := range bundleProducts {
-			if product.BasePrice != nil {
-				originalTotal += *product.BasePrice
-			}
-		}
-		
-		discountedTotal := originalTotal * (1 - bundleInfo.DiscountPercentage/100.0)
-		savingsAmount := originalTotal - discountedTotal
-		
-		bundle := &models.ShopProductBundle{
-			BundleID:           bundleInfo.BundleID,
-			DiscountType:       bundleInfo.DiscountType,
-			DiscountPercentage: bundleInfo.DiscountPercentage,
-			Products:           bundleProducts,
-			OriginalTotal:      originalTotal,
-			DiscountedTotal:    discountedTotal,
-			SavingsAmount:      savingsAmount,
-		}
-		
-		bundles = append(bundles, bundle)
-	}
 	
 	totalPages := int(math.Ceil(float64(total) / float64(perPage)))
 
 	result := &models.ShopProductPage{
 		Cards:      cards,
-		Bundles:    bundles,
 		Page:       pageID,
 		PerPage:    perPage,
 		Total:      total,
@@ -260,6 +174,156 @@ func (s *ProductService) GetProductCards(customerID int, pageID int, perPage int
 	}
 
 	return result, nil
+}
+
+func (s *ProductService) GetBundles(userID int) ([]models.ShopProductBundle, error) {
+    logging.Log.Channel("customer").Info("Getting Bundles")
+	
+	query := `
+        SELECT 
+            pb.id,
+            pb.product_ids,
+            pb.discount_percentage,
+            pb.is_active,
+            pb.expires_at,
+            pb.created_at,
+            d.discount_percentage as active_discount_percentage
+        FROM product_bundles pb
+        LEFT JOIN discounts d ON d.bundle_id = pb.id 
+            AND d.is_active = true 
+            AND d.discount_type = 'BASKET_AFFINITY'
+            AND (d.expires_at IS NULL OR d.expires_at > NOW())
+        WHERE pb.is_active = true
+            AND (pb.expires_at IS NULL OR pb.expires_at > NOW())
+        ORDER BY pb.created_at DESC
+    `
+
+    rows, err := s.db.Query(query)
+    if err != nil {
+        return nil, fmt.Errorf("failed to query bundles: %w", err)
+    }
+    defer rows.Close()
+
+    var bundles []models.ShopProductBundle
+    
+    for rows.Next() {
+        var bundle models.ShopProductBundle
+        var productIDsJSON []byte
+        var expiresAt sql.NullTime
+        var activeDiscountPercentage sql.NullFloat64
+
+        err := rows.Scan(
+            &bundle.BundleID,
+            &productIDsJSON,
+            &bundle.DiscountPercentage,
+            &bundle.IsActive,
+            &expiresAt,
+            &bundle.CreatedAt,
+            &activeDiscountPercentage,
+        )
+        if err != nil {
+            return nil, fmt.Errorf("failed to scan bundle row: %w", err)
+        }
+
+        // Parse product IDs from JSON
+        var productIDs []int
+        if err := json.Unmarshal(productIDsJSON, &productIDs); err != nil {
+            return nil, fmt.Errorf("failed to unmarshal product IDs: %w", err)
+        }
+
+        // Use active discount if available, otherwise use bundle default
+        if activeDiscountPercentage.Valid {
+            bundle.DiscountPercentage = activeDiscountPercentage.Float64
+        }
+
+        if expiresAt.Valid {
+            bundle.ExpiresAt = &expiresAt.Time
+        }
+
+        // Fetch products for this bundle
+        products, originalTotal, err := s.getBundleProducts(productIDs)
+        if err != nil {
+            return nil, fmt.Errorf("failed to fetch bundle products: %w", err)
+        }
+
+        bundle.Products = products
+        bundle.OriginalTotal = originalTotal
+        bundle.DiscountAmount = originalTotal * (bundle.DiscountPercentage / 100)
+        bundle.FinalTotal = originalTotal - bundle.DiscountAmount
+
+        bundles = append(bundles, bundle)
+    }
+
+    if err := rows.Err(); err != nil {
+        return nil, fmt.Errorf("error iterating over bundle rows: %w", err)
+    }
+
+    return bundles, nil
+}
+
+// Helper method to fetch products for a bundle
+func (s *ProductService) getBundleProducts(productIDs []int) ([]models.BundleProduct, float64, error) {
+    if len(productIDs) == 0 {
+        return []models.BundleProduct{}, 0, nil
+    }
+
+    // Create placeholders for the IN clause
+    placeholders := make([]string, len(productIDs))
+    args := make([]interface{}, len(productIDs))
+    for i, id := range productIDs {
+        placeholders[i] = fmt.Sprintf("$%d", i+1)
+        args[i] = id
+    }
+
+    query := fmt.Sprintf(`
+        SELECT 
+            p.id,
+            p.name,
+            pp.base_price,
+            pi.image_url
+        FROM products p
+        JOIN product_pricing pp ON p.id = pp.product_id
+        LEFT JOIN (
+            SELECT DISTINCT ON (product_id) product_id, image_url
+            FROM product_images
+            ORDER BY product_id, created_at
+        ) pi ON p.id = pi.product_id
+        WHERE p.id IN (%s)
+            AND p.is_available = true
+        ORDER BY p.id
+    `, strings.Join(placeholders, ","))
+
+    rows, err := s.db.Query(query, args...)
+    if err != nil {
+        return nil, 0, fmt.Errorf("failed to query bundle products: %w", err)
+    }
+    defer rows.Close()
+
+    var products []models.BundleProduct
+    var originalTotal float64
+
+    for rows.Next() {
+        var product models.BundleProduct
+
+        err := rows.Scan(
+            &product.ProductID,
+            &product.ProductName,
+            &product.BasePrice,
+            &product.ImageURL,
+        )
+        if err != nil {
+            return nil, 0, fmt.Errorf("failed to scan product row: %w", err)
+        }
+
+        originalTotal += product.BasePrice
+        products = append(products, product)
+    }
+
+    if err := rows.Err(); err != nil {
+        return nil, 0, fmt.Errorf("error iterating over product rows: %w", err)
+    }
+
+    return products, originalTotal, nil
 }
 
 func (s *ProductService) GetProductWithDetails(productID int, customerID int, searchID *int) (*models.ShopProductDetails, error) {
@@ -347,108 +411,7 @@ func (s *ProductService) GetProductWithDetails(productID int, customerID int, se
 	if err != nil && err != sql.ErrNoRows {
 		return nil, fmt.Errorf("failed to get product reviews: %w", err)
 	}
-	details.Reviews = reviews
-
-	// Get active bundles that contain this product
-	bundleQuery := `
-		SELECT 
-			pb.id as bundle_id,
-			pb.discount_percentage,
-			'BASKET_AFFINITY' as discount_type,
-			pb.product_ids
-		FROM product_bundles pb
-		WHERE pb.product_ids ? $1::text
-			AND pb.is_active = TRUE
-			AND (pb.expires_at IS NULL OR pb.expires_at > NOW())
-		ORDER BY pb.discount_percentage DESC
-		LIMIT 10
-	`
-
-	type BundleData struct {
-		BundleID           int     `db:"bundle_id"`
-		DiscountPercentage float64 `db:"discount_percentage"`
-		DiscountType       string  `db:"discount_type"`
-		ProductIDsJSON     string  `db:"product_ids"`
-	}
-	
-	var bundleData []BundleData
-	err = s.db.Select(&bundleData, bundleQuery, productID)
-	if err != nil && err != sql.ErrNoRows {
-		return nil, fmt.Errorf("failed to get product bundles: %w", err)
-	}
-	
-	var availableBundles []models.ShopProductBundle
-	
-	// Process each bundle
-	for _, bundle := range bundleData {
-		var productIDs []int
-		err = json.Unmarshal([]byte(bundle.ProductIDsJSON), &productIDs)
-		if err != nil {
-			continue // Skip malformed bundles
-		}
-		
-		if len(productIDs) == 0 {
-			continue // Skip empty bundles
-		}
-		
-		// Get all products in this bundle
-		bundleProductQuery := `
-			SELECT 
-				p.id as product_id,
-				p.name as product_name,
-				pi.image_url,
-				s.quantity,
-				p.is_available,
-				pp.base_price
-			FROM products p
-			LEFT JOIN product_images pi ON p.id = pi.product_id
-			LEFT JOIN stocks s ON p.id = s.product_id
-			LEFT JOIN product_pricing pp ON p.id = pp.product_id
-			WHERE p.id = ANY($1)
-				AND p.is_available = TRUE
-			ORDER BY p.name
-		`
-		
-		var bundleProducts []models.BundleProduct
-		err = s.db.Select(&bundleProducts, bundleProductQuery, pq.Array(productIDs))
-		if err != nil {
-			continue // Skip this bundle if we can't get products
-		}
-		
-		// Only include bundles that have all products available
-		if len(bundleProducts) != len(productIDs) {
-			continue
-		}
-		
-		// Calculate totals
-		var originalTotal float64
-		for _, product := range bundleProducts {
-			if product.BasePrice != nil {
-				originalTotal += *product.BasePrice
-			}
-		}
-		
-		if originalTotal == 0 {
-			continue // Skip bundles with no pricing
-		}
-		
-		discountedTotal := originalTotal * (1 - bundle.DiscountPercentage/100.0)
-		savingsAmount := originalTotal - discountedTotal
-		
-		bundleInfo := models.ShopProductBundle{
-			BundleID:           bundle.BundleID,
-			DiscountType:       bundle.DiscountType,
-			DiscountPercentage: bundle.DiscountPercentage,
-			Products:           bundleProducts,
-			OriginalTotal:      originalTotal,
-			DiscountedTotal:    discountedTotal,
-			SavingsAmount:      savingsAmount,
-		}
-		
-		availableBundles = append(availableBundles, bundleInfo)
-	}
-	
-	details.AvailableBundles = availableBundles
+	details.Reviews = reviews	
 	
 	return &details, nil
 }
@@ -560,7 +523,6 @@ func (s *ProductService) GetCustomerWishlist(customerID int, page int, perPage i
 
 	result := &models.ShopProductPage{
 		Cards:      cards,
-		Bundles:    []*models.ShopProductBundle{}, // Empty for wishlist
 		Page:       page,
 		PerPage:    perPage,
 		Total:      total,

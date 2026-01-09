@@ -25,64 +25,24 @@ Planned features
 Core Functionality
 1. SERP Crawling: Monitor external pricing environment and competitor analysis
 2. Intelligence Discount Engine: Personalized discounts based on customer behavior and interest
-3. Real-time Price Updates: Server-Sent Events (SSE) for live pricing changes
-4. Comprehensive Customer Profiles: Track customer interest and its impact on pricing decisions
+3. Comprehensive Customer Profiles: Track customer interest and its impact on pricing decisions
 
 Customer Experience Features
 1. Sales Velocity Indicators: Show which products are selling fast
 2. Fresh Stock Notifications: Highlight newly stocked items
 3. Bundle Recommendations: Basket affinity-based product bundles with discounts
-4. Sale Events: Discounts offered on products based on events - seasonality - fresh stock, low stock clearance, fast selling...
+4. Sale Events: Discounts offered on products based on events - seasonality - low stock clearance, fast selling...
 
 Shop Sections
 1. Default Section: Standard Product Display for new customers
 2. Bundles Section: Basket affinity bundles offered at a discount
-3. Events Section: Time-sensitive bundles based on ARIMA predictions
 
 Architecture
 Technology Stack
-1. Python: machine learning, SERP crawling, nltk
+1. Python: machine learning(Apriori, ARIMA), SERP crawling, nltk
 2. Golang: Business Logic, REST API
 3. Postgres
-4. React: Customer shop, Admin Dashboard
-
-System Components
-1. Pricing Engine
-2. Real time analytics
-3. External Data Integration from SERP
-4. Admin Dashboard
-
-Machine Learning Approach
-Customer Interest Vectorization
-1. Interest Scores (0-1): Preference weights for each product category
-2. Purchase Probability Scores: Likelihood of buying specific products
-3. Price Sensitivity Indicators: Response to discount levels
-4. Seasonal Preference Weights: Time based shopping patters
-
-Time Series Analysis (ARIMA)
-1. Demand Spike Prediction: Forecase optimal timing for sale events
-2. Inventory-based Scheduling: Automate discount triggers for stock management
-3. Seasonal Adjustments: Holiday and seasonal pricing strategies
-
-
-Key Metrics and Features
-Performance Indicatos
-1. Sales Velocity: Rate of product movement for inventory management
-2. Total Sales Value: Revenue impact of pricing decisions
-3. Category Percentile: Product performance within its category
-4. Review Score Analysis: NLTK powered sentiment analysis of customer feedback
-4. Stocking Velocity: Rate of inventory turnover
-
-Basket Affinity Analysis
-1. Track products frequently purchase together
-2. Generate automatic bundle recommendations
-3. Optimize cross-selling discount strategies
-
-Ethical Safeguards
-Fairness Controls
-1. Discount Limits - Cap maximum discount variance between customers
-2. Transparency Features - Clear explanation of why customers received specific discounts
-
+4. React: Customer Shop, Admin Dashboard
 
 System Flow
 1. Product Catalog Creation

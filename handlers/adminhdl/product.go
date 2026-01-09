@@ -7,6 +7,7 @@ import (
 	"rubicon/models"
 	"rubicon/services/adminsvc"
 	"rubicon/util/imageHdl"
+	"rubicon/util/logging"
 	"strconv"
 
 	"github.com/labstack/echo/v4"
@@ -200,6 +201,7 @@ func (h *ProductHandler) UpdateProductDetails(c echo.Context) error {
 }
 
 func (h *ProductHandler) GetPriceRecommendations(c echo.Context) error {
+	logging.Log.Channel("admin").Info("get recomm called")
 	productID, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, ErrorResponse{
@@ -585,6 +587,71 @@ func (h *ProductHandler) GenerateFastVelocityDiscounts(c echo.Context) error {
 // GenerateClearanceDiscounts handles POST /products/discounts/generate/clearance
 func (h *ProductHandler) GenerateClearanceDiscounts(c echo.Context) error {
 	if err := h.productService.GenerateClearanceDiscounts(); err != nil {
+		return c.JSON(http.StatusInternalServerError, ErrorResponse{
+			Message: "Failed to generate clearance discounts",
+			Error:   err.Error(),
+		})
+	}
+	return c.JSON(http.StatusOK, map[string]interface{}{
+		"message": "Clearance discounts generated",
+	})
+} 
+
+// GenerateCustomerInterestDiscounts handles POST /products/discounts/generate/customer-interest
+func (h *ProductHandler) MockGenerateCustomerInterestDiscounts(c echo.Context) error {
+	if err := h.productService.MockGenerateCustomerInterestDiscounts(); err != nil {
+		return c.JSON(http.StatusInternalServerError, ErrorResponse{
+			Message: "Failed to generate customer interest discounts",
+			Error:   err.Error(),
+		})
+	}
+	return c.JSON(http.StatusOK, map[string]interface{}{
+		"message": "Customer interest discounts generated",
+	})
+}
+
+// GeneratePurchaseFrequencyDiscounts handles POST /products/discounts/generate/purchase-frequency
+func (h *ProductHandler) MockGeneratePurchaseFrequencyDiscounts(c echo.Context) error {
+	if err := h.productService.MockGeneratePurchaseFrequencyDiscounts(); err != nil {
+		return c.JSON(http.StatusInternalServerError, ErrorResponse{
+			Message: "Failed to generate purchase frequency discounts",
+			Error:   err.Error(),
+		})
+	}
+	return c.JSON(http.StatusOK, map[string]interface{}{
+		"message": "Purchase frequency discounts generated",
+	})
+}
+
+// GenerateBundleDiscounts handles POST /products/discounts/generate/bundles
+func (h *ProductHandler) MockGenerateBundleDiscounts(c echo.Context) error {
+	if err := h.productService.MockGenerateBundleDiscounts(); err != nil {
+		return c.JSON(http.StatusInternalServerError, ErrorResponse{
+			Message: "Failed to generate bundle discounts",
+			Error:   err.Error(),
+		})
+	}
+	return c.JSON(http.StatusOK, map[string]interface{}{
+		"message": "Bundle discounts generated",
+	})
+}
+
+// GenerateFastVelocityDiscounts handles POST /products/discounts/generate/fast-velocity
+func (h *ProductHandler) MockGenerateFastVelocityDiscounts(c echo.Context) error {
+	if err := h.productService.MockGenerateFastVelocityDiscounts(); err != nil {
+		return c.JSON(http.StatusInternalServerError, ErrorResponse{
+			Message: "Failed to generate fast velocity discounts",
+			Error:   err.Error(),
+		})
+	}
+	return c.JSON(http.StatusOK, map[string]interface{}{
+		"message": "Fast velocity discounts generated",
+	})
+}
+
+// GenerateClearanceDiscounts handles POST /products/discounts/generate/clearance
+func (h *ProductHandler) MockGenerateClearanceDiscounts(c echo.Context) error {
+	if err := h.productService.MockGenerateClearanceDiscounts(); err != nil {
 		return c.JSON(http.StatusInternalServerError, ErrorResponse{
 			Message: "Failed to generate clearance discounts",
 			Error:   err.Error(),

@@ -178,6 +178,12 @@ func adminRoutes(e *echo.Echo, handlers *AdminHandlers) {
 	protected.POST("/products/discounts/generate/fast-velocity", handlers.ProductHandler.GenerateFastVelocityDiscounts)
 	protected.POST("/products/discounts/generate/clearance", handlers.ProductHandler.GenerateClearanceDiscounts)
 
+	protected.POST("/products/discounts/mock/generate/customer-interest", handlers.ProductHandler.MockGenerateCustomerInterestDiscounts)
+	protected.POST("/products/discounts/mock/generate/purchase-frequency", handlers.ProductHandler.MockGeneratePurchaseFrequencyDiscounts)
+	protected.POST("/products/discounts/mock/generate/bundles", handlers.ProductHandler.MockGenerateBundleDiscounts)
+	protected.POST("/products/discounts/mock/generate/fast-velocity", handlers.ProductHandler.MockGenerateFastVelocityDiscounts)
+	protected.POST("/products/discounts/mock/generate/clearance", handlers.ProductHandler.MockGenerateClearanceDiscounts)
+
 	protected.GET("/products/{id}/interest-rankings", handlers.ProductHandler.GetProductInterestRankings)
 	protected.GET("/products/{id}/purchase-frequencies", handlers.ProductHandler.GetProductPurchaseFrequencies)
 	protected.GET("/products/{id}/basket-affinities", handlers.ProductHandler.GetProductPurchaseFrequencies)
@@ -210,6 +216,7 @@ func customerRoutes(e *echo.Echo, handlers *CustomerHandlers) {
 
 	// Products
 	protected.GET("/products/page/:page_id", handlers.ProductHandler.GetProductCards)
+	protected.GET("/bundles", handlers.ProductHandler.GetBundles)
 	protected.GET("/products/:id", handlers.ProductHandler.GetProductWithDetails)
 	protected.POST("/products/:id/wishlist", handlers.ProductHandler.AddToWishlist)
 	protected.DELETE("/products/:id/wishlist", handlers.ProductHandler.RemoveFromWishlist)
@@ -228,9 +235,12 @@ func customerRoutes(e *echo.Echo, handlers *CustomerHandlers) {
 	protected.DELETE("/cart/bundles/:bundle_id", handlers.OrderHandler.RemoveBundleFromCart)
 	protected.DELETE("/cart", handlers.OrderHandler.ClearCart)
 	protected.POST("/orders", handlers.OrderHandler.GenerateOrder)
-	protected.GET("/orders/:order_id", handlers.OrderHandler.GetOrder)
-	protected.POST("/orders/:order_id/pay", handlers.OrderHandler.Pay)
+	protected.GET("/orders", handlers.OrderHandler.GetOrder)
+	protected.POST("/orders/pay", handlers.OrderHandler.Pay)
 	protected.GET("/receipts", handlers.OrderHandler.GetReceipts)
+
+	// Search analytics
+	protected.POST("/search/:search_id/click/:product_id", handlers.ProductHandler.RecordSearchClick)
 }
 
 func adminAuthMiddleware() echo.MiddlewareFunc {

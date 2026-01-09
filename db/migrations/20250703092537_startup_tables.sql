@@ -80,6 +80,11 @@ CREATE TABLE IF NOT EXISTS price_recommendations (
     median_price NUMERIC(10, 2) CHECK (median_price >= 0),
     min_price NUMERIC(10, 2) CHECK (min_price >= 0),
     max_price NUMERIC(10, 2) CHECK (max_price >= min_price),
+    weighted_average NUMERIC(10,2),
+    price_count INTEGER,
+    average_confidence NUMERIC(10,2),
+    high_confidence_count NUMERIC(10,2),
+    calculation_method TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -92,6 +97,7 @@ CREATE TABLE IF NOT EXISTS serp_results (
     link TEXT,
     source TEXT,
     extracted_price NUMERIC(10,2),
+    price_confidence NUMERIC(10,2),
     search_query TEXT,
     scraped_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -161,7 +167,7 @@ CREATE TABLE IF NOT EXISTS customer_page_views (
     total_time_spent_on_product_page INTEGER,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (customer_id, product_id);
+    UNIQUE (customer_id, product_id)
 );
 
 -- will use arguments to tract search query and thus when to upsert
@@ -247,7 +253,7 @@ CREATE TABLE IF NOT EXISTS basket_affinity (
 CREATE TABLE IF NOT EXISTS product_bundles (
     id SERIAL PRIMARY KEY,
     product_ids JSONB NOT NULL, -- Array of product IDs in bundle
-    affinity_rule_id INTEGER REFERENCES basket_affinity(id) ON DELETE SET NULL,
+    affinity_rule_id INTEGER,
     discount_percentage NUMERIC(5,2) NOT NULL CHECK (discount_percentage BETWEEN 0 AND 100),
     is_active BOOLEAN DEFAULT TRUE,
     expires_at TIMESTAMP WITH TIME ZONE,
@@ -262,7 +268,7 @@ CREATE TABLE IF NOT EXISTS discounts (
         'PURCHASE_FREQUENCY',   -- For frequently re-purchased items by a customer
         'BASKET_AFFINITY',      -- For product bundles
         'CLEARANCE',            -- For low stock items
-        'FAST_VELOCITY',        -- For fast-selling items
+        'FAST_VELOCITY'         -- For fast-selling items
     )),
     discount_percentage NUMERIC(5,2) NOT NULL CHECK (discount_percentage BETWEEN 0 AND 100),
     
@@ -357,6 +363,8 @@ CREATE TABLE IF NOT EXISTS discount_usages (
     usage_type VARCHAR(20) NOT NULL CHECK (usage_type IN ('single', 'bundle')),
     order_item_id INTEGER, -- Reference to either single_order_items or bundle_order_items
     discount_amount NUMERIC(10, 2) NOT NULL CHECK (discount_amount >= 0),
+    order_bundle_id INTEGER REFERENCES order_bundles(id),
+    products_count INTEGER DEFAULT 1,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -384,6 +392,8 @@ CREATE TABLE IF NOT EXISTS sales (
     final_unit_price NUMERIC(10, 2) NOT NULL CHECK (final_unit_price >= 0),
     line_total NUMERIC(10, 2) NOT NULL CHECK (line_total >= 0),
     discount_data JSONB DEFAULT '{}',
+    bundle_id INTEGER,
+    bundle_discount_percentage NUMERIC(5,2),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -397,8 +407,8 @@ CREATE TABLE IF NOT EXISTS arima_predictions (
     confidence_interval JSONB, -- {"lower": 0.23, "upper": 0.87}
     prediction_date DATE NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
-    UNIQUE(product_id, predicted_value, prediction_date)
+    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+    UNIQUE(product_id, predicted_sales_velocity_value, prediction_date)
 );
 
 CREATE TABLE IF NOT EXISTS discount_analytics (
@@ -422,13 +432,13 @@ CREATE INDEX idx_orders_customer_id ON orders(customer_id);
 CREATE INDEX idx_orders_status ON orders(status);
 CREATE INDEX idx_orders_created_at ON orders(created_at);
 
-CREATE INDEX idx_single_order_items_order_id ON single_order_items(order_id);
-CREATE INDEX idx_single_order_items_product_id ON single_order_items(product_id);
-CREATE INDEX idx_single_order_items_discount_id ON single_order_items(discount_id);
+CREATE INDEX idx_order_items_order_id ON order_items(order_id);
+CREATE INDEX idx_order_items_product_id ON order_items(product_id);
+CREATE INDEX idx_order_items_discount_id ON order_items(discount_id);
 
-CREATE INDEX idx_bundle_order_items_order_id ON bundle_order_items(order_id);
-CREATE INDEX idx_bundle_order_items_bundle_id ON bundle_order_items(bundle_id);
-CREATE INDEX idx_bundle_order_items_discount_id ON bundle_order_items(discount_id);
+CREATE INDEX idx_order_bundles_order_id ON order_bundles(order_id);
+CREATE INDEX idx_order_bundles_bundle_id ON order_bundles(bundle_id);
+CREATE INDEX idx_order_bundles_discount_id ON order_bundles(discount_id);
 
 CREATE INDEX idx_discounts_type_active ON discounts(discount_type, is_active);
 CREATE INDEX idx_discounts_product_id ON discounts(product_id);

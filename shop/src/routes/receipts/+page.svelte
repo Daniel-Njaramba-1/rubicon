@@ -68,11 +68,11 @@
                             </div>
                             <div class="text-right">
                                 <div class="text-sm text-gray-500">Subtotal</div>
-                                <div class="font-medium">${r.subtotal_before_discount}</div>
+                                <div class="font-medium">Ksh{r.subtotal_before_discount}</div>
                                 <div class="text-sm text-gray-500">Discounts</div>
-                                <div class="font-medium text-green-700">-${r.total_discount_amount}</div>
+                                <div class="font-medium text-green-700">-Ksh{r.total_discount_amount}</div>
                                 <div class="text-sm text-gray-500">Total</div>
-                                <div class="text-xl font-bold">${r.total_amount}</div>
+                                <div class="text-xl font-bold">Ksh{r.total_amount}</div>
                             </div>
                         </div>
                     </Card.Content>
